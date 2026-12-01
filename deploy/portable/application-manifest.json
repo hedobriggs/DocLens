@@ -37,7 +37,7 @@
     "frontend/bootstrap.cjs": "b6b9865ec63d711309349d690344a0a66835181fbd0f86fccbb686c75aa80dbd",
     "frontend/eslint.config.mjs": "870f1adccecf3051cbcd9fd307cef51d7633cf510979c181a81f4b1797273493",
     "frontend/lib/auth.ts": "053b5c549b15dbb2c625389ed500838d9335ce9b20200ff845adf7f1b3980ca0",
-    "frontend/next.config.ts": "614bce25b089c3f19b1e17a6346c74b858034040154c6621e7d35303004767cc",
+    "frontend/next.config.ts": "dee187b9de6228483435a979c26fab122e720f9cf5e81e049866797c09eb15dd",
     "frontend/package-lock.json": "a7db797e7e18a40ff5661d2391cd6cca5b5e1680d525cc7a5f2e3befbd56f672",
     "frontend/package.json": "72ef6486209ad52e07aac49c648010c589b48458e6f685918d83237a4fec67cf",
     "frontend/postcss.config.mjs": "dfac7ac2d86d326a0e5adb024e7943c181393ed17a5fcb8f0315b24c7da6ddde",

@@ -1,0 +1,281 @@
+# DocLens pipeline: tests -> staging -> security scan -> approval -> live.
+#
+#   1. Tests      backend, frontend, AI evals, monitoring config, secret scan
+#   2. Staging    build the images, run the whole app in Docker, smoke test it
+#   3. Security   Trivy on the images and config, ZAP baseline on staging
+#   4. Release    push the tested images to GitHub Container Registry (main only)
+#   5. Live       deploy to the home server after a person approves
+#
+# Approval: create a "production" environment in the repository settings with
+# hedobriggs as a required reviewer. Step 5 waits there until approved.
+# Step 5 runs only once the home server has a self-hosted runner and the
+# repository variable HOME_SERVER_READY is set to "true".
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  PYTHON_VERSION: "3.11"
+  NODE_VERSION: "22"
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.24.0
+  TRIVY_IMAGE: aquasec/trivy:0.65.0
+  ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:stable
+  PROMETHEUS_IMAGE: prom/prometheus:v3.5.0
+
+jobs:
+  # ---------------------------------------------------------------- 1. Tests
+  secret-scan:
+    name: Secret scan (Gitleaks)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with: {fetch-depth: 0}
+      - name: Scan the whole Git history for leaked keys and passwords
+        run: >
+          docker run --rm -v "$PWD:/repo" "$GITLEAKS_IMAGE"
+          git /repo --redact --no-banner --exit-code 1
+
+  backend-tests:
+    name: Backend tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies (CPU-only torch, like the image)
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.2.2+cpu'
+          python -m pip install -r backend/requirements.txt moto==5.2.6
+      - name: Unit and regression tests
+        run: |
+          set -e
+          for test in \
+            tests/test_mac_upload_limits.py \
+            tests/test_mac_document_coverage.py \
+            tests/test_user_isolation.py \
+            tests/test_data_controls.py \
+            tests/test_generation.py \
+            tests/test_metrics.py \
+            tests/test_object_store.py \
+            tests/test_mac_publication_server.py
+          do
+            echo "::group::$test"
+            python "$test"
+            echo "::endgroup::"
+          done
+      - name: Packaging and launcher checks
+        run: |
+          python deploy/portable/test_packaging.py
+          python deploy/portable/test_launcher.py
+
+  frontend-tests:
+    name: Frontend tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - name: Lint
+        run: npx eslint app lib
+        working-directory: frontend
+      - name: Build
+        run: npm run build
+        working-directory: frontend
+      - name: Startup script tests
+        run: node --test tests/test_bootstrap.cjs
+      - name: Browser tests
+        run: |
+          cd frontend && npx playwright install --with-deps chromium && cd ..
+          export CHROMIUM_PATH="$(node -e "console.log(require('./frontend/node_modules/playwright-core').chromium.executablePath())")"
+          DOCLENS_LEGAL_VIEWPORT_CHECK=1 node tests/mac_candidate_ui.cjs after "$RUNNER_TEMP/ui"
+          node tests/mac_candidate_keyboard.cjs "$RUNNER_TEMP/keyboard"
+
+  ai-evals:
+    name: AI evals
+    runs-on: ubuntu-24.04
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.2.2+cpu'
+          python -m pip install -r backend/requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-models-v1
+      # Answer quality calls Gemini, so it runs only when the GEMINI_API_KEY
+      # secret exists, and never for pull requests from forks.
+      - name: Retrieval eval (and answer-quality eval when a key is set)
+        run: |
+          if [ -n "$GEMINI_API_KEY" ]; then
+            python tests/evals/run_evals.py --answers --report eval-report.json
+          else
+            echo "No GEMINI_API_KEY secret: running the retrieval eval only."
+            python tests/evals/run_evals.py --report eval-report.json
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report
+          path: eval-report.json
+          if-no-files-found: ignore
+
+  monitoring-config:
+    name: Monitoring config
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check Prometheus alert rules
+        run: >
+          docker run --rm --entrypoint promtool -v "$PWD/deploy/monitoring:/rules:ro"
+          "$PROMETHEUS_IMAGE" check rules /rules/doclens-alerts.yml
+      - name: Check the Grafana dashboard is valid JSON
+        run: python3 -m json.tool deploy/monitoring/grafana-dashboard.json > /dev/null
+
+  # ----------------------------------------- 2. Staging + 3. Security scan
+  staging:
+    name: Staging and security scan
+    needs: [secret-scan, backend-tests, frontend-tests, ai-evals, monitoring-config]
+    runs-on: ubuntu-24.04
+    env:
+      BACKEND_IMAGE: doclens-portable-backend:compose-auto
+      FRONTEND_IMAGE: doclens-portable-frontend:compose-auto
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the images
+        run: |
+          docker build -t "$BACKEND_IMAGE" -f deploy/portable/Dockerfile.backend backend
+          docker build -t "$FRONTEND_IMAGE" -f deploy/portable/Dockerfile.frontend frontend
+      - name: Staging acceptance (whole app in Docker, real PDF upload, restart)
+        run: python3 tests/test_compose_root.py
+
+      - name: Trivy image scan (known HIGH/CRITICAL vulnerabilities with a fix)
+        run: |
+          for image in "$BACKEND_IMAGE" "$FRONTEND_IMAGE"; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+              image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "$image"
+          done
+      - name: Trivy config scan (Dockerfiles, Compose)
+        run: >
+          docker run --rm -v "$PWD:/src:ro" "$TRIVY_IMAGE"
+          config --severity HIGH,CRITICAL --exit-code 1 /src
+
+      - name: Start a staging copy for the web scan
+        run: |
+          umask 077
+          cat > .env <<EOF
+          GEMINI_API_KEY=synthetic-not-a-provider-key
+          DOCLENS_ADMIN_EMAIL=staging@synthetic.invalid
+          DOCLENS_ADMIN_PASSWORD='$(openssl rand -hex 16)'
+          DOCLENS_DB_PASSWORD=$(openssl rand -hex 16)
+          DOCLENS_STORAGE_PASSWORD=$(openssl rand -hex 16)
+          EOF
+          COMPOSE_PROJECT_NAME=doclens-staging HTTP_PORT=3000 \
+            docker compose up -d --no-build --wait --wait-timeout 300
+      - name: ZAP baseline web scan
+        run: |
+          mkdir -p zap && cp deploy/security/zap-rules.tsv zap/ && chmod -R a+rwX zap
+          # Rules marked FAIL in zap-rules.tsv stop the pipeline; other findings are warnings in the report.
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" "$ZAP_IMAGE" \
+            zap-baseline.py -t http://127.0.0.1:3000 -c zap-rules.tsv -r zap-report.html -I
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-report
+          path: zap/zap-report.html
+          if-no-files-found: ignore
+      - name: Stop staging
+        if: always()
+        run: COMPOSE_PROJECT_NAME=doclens-staging docker compose down --volumes --remove-orphans || true
+
+  # --------------------------------------------------------------- 4. Release
+  release:
+    name: Publish images
+    needs: staging
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      backend: ${{ steps.tags.outputs.backend }}
+      frontend: ${{ steps.tags.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: tags
+        run: |
+          owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          echo "backend=ghcr.io/$owner/doclens-backend:${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          echo "frontend=ghcr.io/$owner/doclens-frontend:${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        run: |
+          docker build -t "${{ steps.tags.outputs.backend }}" -f deploy/portable/Dockerfile.backend backend
+          docker build -t "${{ steps.tags.outputs.frontend }}" -f deploy/portable/Dockerfile.frontend frontend
+          docker push "${{ steps.tags.outputs.backend }}"
+          docker push "${{ steps.tags.outputs.frontend }}"
+
+  # --------------------------------------------------- 5. Approval, then live
+  deploy:
+    name: Deploy to home server
+    needs: release
+    if: vars.HOME_SERVER_READY == 'true'
+    environment: production   # waits here for a required reviewer to approve
+    runs-on: [self-hosted, home-server]
+    concurrency: {group: production, cancel-in-progress: false}
+    permissions:
+      contents: read
+      packages: read
+    env:
+      APP_DIR: /srv/apps/doclens        # holds the private .env; never in Git
+      BACKEND_IMAGE: ${{ needs.release.outputs.backend }}
+      FRONTEND_IMAGE: ${{ needs.release.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the approved images
+        run: docker pull "$BACKEND_IMAGE" && docker pull "$FRONTEND_IMAGE"
+      - name: Update the app (data volumes are kept)
+        run: |
+          rsync -a --delete --exclude .env --exclude .git ./ "$APP_DIR/"
+          cd "$APP_DIR"
+          docker compose up -d --no-build --wait --wait-timeout 300
+      - name: Check it answers
+        run: |
+          cd "$APP_DIR"
+          port="$(docker compose port frontend 3000 | head -1 | cut -d: -f2)"
+          curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:$port/login" > /dev/null

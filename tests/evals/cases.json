@@ -1,0 +1,42 @@
+{
+  "about": "Synthetic documents and questions for DocLens evals. No real people, companies or contracts.",
+  "documents": {
+    "synthetic-lease.pdf": [
+      "Parties and premises. This lease is between Harbour Lane Properties (the landlord) and Pinecrest Design Studio (the tenant). The premises are Unit 4, Second Floor, 18 Quay Street, with a floor area of 120 square metres. The tenant may use the premises only as a design office.",
+      "Term. The lease starts on 1 March 2027 and lasts for five years, ending on 28 February 2032. The tenant may renew once for a further three years by giving written notice at least six months before the end of the term.",
+      "Rent. The yearly rent is 24,000 pounds, paid in equal monthly instalments of 2,000 pounds on the first day of each month by bank transfer. Rent is reviewed on the third anniversary of the start date and can only increase, by no more than 4 percent.",
+      "Deposit. The tenant pays a security deposit equal to three months of rent, which is 6,000 pounds. The landlord holds the deposit in a separate account and returns it within 30 days after the lease ends, less the cost of any damage.",
+      "Repairs and maintenance. The landlord keeps the roof, outside walls, lifts and shared heating system in good repair. The tenant keeps the inside of the unit clean and repairs any damage the tenant causes, including broken internal doors and windows.",
+      "Insurance. The landlord insures the building against fire, flood and storm damage. The tenant must hold public liability insurance of at least 2 million pounds and contents insurance for its own equipment, and show proof each year.",
+      "Ending the lease early. Either party may end the lease after the second year by giving three months of written notice. A break fee equal to one month of rent applies if the tenant uses this break clause.",
+      "Disputes and notices. Disputes are first referred to mediation within 14 days. Notices must be sent by recorded post or by email to the addresses in the schedule. The lease is governed by the law of England and Wales."
+    ],
+    "synthetic-handbook.pdf": [
+      "Working hours. Core hours at Pinecrest Design Studio are 10am to 4pm. Staff choose when to start between 7am and 10am. A normal working week is 37.5 hours.",
+      "Holidays. Full-time staff receive 27 days of paid holiday each year plus public holidays. Up to five unused days can be carried into the next year. Holiday requests need two weeks of notice.",
+      "Sick leave. Tell your manager before 9:30am on the first day of absence. A fit note is needed for absences longer than seven calendar days. Full pay is given for up to 20 sick days a year.",
+      "Equipment and security. Each employee gets a laptop with full-disk encryption. Passwords must be at least 14 characters and a password manager is required. Lost devices must be reported to IT within one hour.",
+      "Expenses. Claims must be submitted within 60 days with a receipt. Train travel is reimbursed at standard class. Meals while travelling are covered up to 25 pounds a day."
+    ]
+  },
+  "questions": [
+    {"q": "Who is the tenant?", "doc": "synthetic-lease.pdf", "page": 1, "expect": ["Pinecrest"]},
+    {"q": "How big is the office in square metres?", "doc": "synthetic-lease.pdf", "page": 1, "expect": ["120"]},
+    {"q": "When does the lease end?", "doc": "synthetic-lease.pdf", "page": 2, "expect": ["2032"]},
+    {"q": "Can the tenant renew the lease, and for how long?", "doc": "synthetic-lease.pdf", "page": 2, "expect": ["three years"]},
+    {"q": "How much is the monthly rent?", "doc": "synthetic-lease.pdf", "page": 3, "expect": ["2,000"]},
+    {"q": "What is the cap on the rent increase at review?", "doc": "synthetic-lease.pdf", "page": 3, "expect": ["4"]},
+    {"q": "How much is the security deposit?", "doc": "synthetic-lease.pdf", "page": 4, "expect": ["6,000"]},
+    {"q": "How quickly is the deposit returned?", "doc": "synthetic-lease.pdf", "page": 4, "expect": ["30 days"]},
+    {"q": "Who fixes the roof?", "doc": "synthetic-lease.pdf", "page": 5, "expect": ["landlord"]},
+    {"q": "How much public liability insurance must the tenant have?", "doc": "synthetic-lease.pdf", "page": 6, "expect": ["2 million"]},
+    {"q": "Is there a break clause and what does it cost?", "doc": "synthetic-lease.pdf", "page": 7, "expect": ["one month"]},
+    {"q": "Which law governs the lease?", "doc": "synthetic-lease.pdf", "page": 8, "expect": ["England"]},
+    {"q": "What are the core working hours?", "doc": "synthetic-handbook.pdf", "page": 1, "expect": ["10am", "4pm"]},
+    {"q": "How many days of paid holiday do staff get?", "doc": "synthetic-handbook.pdf", "page": 2, "expect": ["27"]},
+    {"q": "When is a fit note needed?", "doc": "synthetic-handbook.pdf", "page": 3, "expect": ["seven"]},
+    {"q": "How long must passwords be?", "doc": "synthetic-handbook.pdf", "page": 4, "expect": ["14"]},
+    {"q": "What is the daily meal allowance when travelling?", "doc": "synthetic-handbook.pdf", "page": 5, "expect": ["25"]},
+    {"q": "What happens to unused holiday days?", "doc": "synthetic-handbook.pdf", "page": 2, "expect": ["five"]}
+  ]
+}

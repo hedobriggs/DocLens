@@ -121,3 +121,43 @@ normal down/up preserving exact data and settings; changed-password rejection an
 recovery. Both newly built packaged images were used for the final full acceptance
 run, and unrelated container/volume inventories matched afterward. Application
 logic, dependencies, auth, upload limits and worker budgets were verified unchanged.
+
+## AI evals
+
+`tests/evals/run_evals.py` checks the AI parts against synthetic documents and
+questions in `tests/evals/cases.json`:
+
+- **Retrieval** (always, no API key): the page holding each answer must be in
+  the top 3 search results for at least 90% of questions.
+- **Answer quality** (`--answers`, calls the configured LLM): the answer must
+  contain the expected facts and cite the right page for at least 80% of questions.
+
+```sh
+backend/.venv/bin/python tests/evals/run_evals.py --report /tmp/eval-report.json
+GEMINI_API_KEY=... backend/.venv/bin/python tests/evals/run_evals.py --answers
+```
+
+Add a question to `cases.json` whenever a real answer goes wrong, using
+synthetic text that reproduces the problem.
+
+## Pipeline (GitHub Actions)
+
+`.github/workflows/ci.yml` runs on every push and pull request:
+
+1. **Tests**: backend, frontend (lint, build, browser), AI evals, Prometheus
+   rule check and a Gitleaks secret scan of the whole history.
+2. **Staging**: builds both images and runs `tests/test_compose_root.py`, which
+   starts the full app in Docker and runs `smoke.py` (real upload, delete, restart).
+3. **Security scan**: Trivy on both images and the Docker/Compose config, then a
+   ZAP baseline scan of a running staging copy. `deploy/security/zap-rules.tsv`
+   lists the findings that fail the build.
+4. **Release** (main only): pushes the tested images to GitHub Container Registry.
+5. **Live**: waits for approval in the `production` environment, then deploys
+   to the home server through a self-hosted runner labelled `home-server`.
+
+One-time setup in the repository settings:
+
+- Environments → `production` → add hedobriggs as a required reviewer.
+- Secrets → `GEMINI_API_KEY` (optional) to run the answer-quality eval.
+- Variables → `HOME_SERVER_READY=true` once the home server runner is installed
+  and `/srv/apps/doclens/.env` exists. Until then step 5 is skipped.
