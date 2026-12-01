@@ -44,7 +44,7 @@ jobs:
       - name: Scan the whole Git history for leaked keys and passwords
         run: |
           docker run --rm -v "$PWD:/repo" "$GITLEAKS_IMAGE" \
-            git /repo --redact --no-banner --exit-code 1 \
+            git /repo --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1 \
             --report-format csv --report-path /repo/gitleaks-report.csv
       # Findings with the secret value redacted: rule, file, line, commit.
       - name: Show findings
