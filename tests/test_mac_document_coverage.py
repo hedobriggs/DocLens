@@ -1,8 +1,11 @@
-"""Synthetic CV, real PDF ingestion/local Qdrant; controlled Gemini response."""
+"""Synthetic CV, real PDF ingestion/local Qdrant; controlled model response."""
 import importlib.util
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
+
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
 import unittest
 
 from test_mac_upload_limits import UploadLimits, ROOT, OWNER
@@ -41,14 +44,16 @@ class Coverage(UploadLimits):
         self.assertEqual(sum(name in first_three for name in EMPLOYERS), 2,
                          'Reproduce omission: three passages leave out three employers')
         expected = [i for i,p in enumerate(points, 1) if 'Employer:' in p.payload['text']]
-        def provider(prompt):
+        def model(prompt_value):
+            prompt = prompt_value.to_string()
             for employer in EMPLOYERS:
                 self.assertIn(employer, prompt)
             self.assertIn('Read EVERY supplied source', prompt)
-            return json.dumps({'answer': '; '.join(EMPLOYERS), 'source_ids': expected}), None, None
-        with patch.dict(self.generation.PROVIDERS, {'gemini': provider}), \
-             patch.object(self.main, 'generate_answer', self.generation.generate_answer), \
-             patch.object(self.main, 'create_embedding', side_effect=AssertionError('No ranking for exhaustive requests')):
+            return AIMessage(json.dumps({'answer': '; '.join(EMPLOYERS), 'source_ids': expected}))
+        self.generation.use_chat_model(RunnableLambda(model))
+        with patch.object(self.main, 'generate_answer', self.generation.generate_answer), \
+             patch.object(self.storage.DocLensRetriever, '_get_relevant_documents',
+                          side_effect=AssertionError('No ranking for exhaustive requests')):
             r = self.api.post('/ask', headers=self.headers, json={
                 'question': 'List all employers in this CV', 'document_name': 'synthetic-cv.pdf'})
         self.assertEqual(r.status_code, 200, r.text)
@@ -113,12 +118,16 @@ class Coverage(UploadLimits):
 
     def test_coverage_explicit_mode_and_normal_search_unchanged(self):
         points = self.seed_cv()
-        with patch.object(self.main, 'hybrid_search', return_value=points[:3]) as ranked, \
+        # Normal questions go through the LangChain retriever, which runs hybrid search.
+        with patch.object(self.storage, 'hybrid_search', return_value=points[:3]) as ranked, \
              patch.object(self.main, 'generate_answer', return_value={'answer':'synthetic','source_ids':[1]}):
             r = self.api.post('/ask', headers=self.headers, json={
                 'question':'What is the first role?', 'document_name':'synthetic-cv.pdf'})
             self.assertEqual(r.status_code, 200)
             self.assertEqual(ranked.call_args.kwargs['limit'], 3)
+            self.assertEqual(ranked.call_args.kwargs['owner'], OWNER)
+            self.assertEqual(r.json()['citations'], [{key: points[0].payload[key]
+                             for key in ('document_name', 'page_number', 'chunk_id')}])
             ranked.reset_mock()
             r = self.api.post('/ask', headers=self.headers, json={
                 'question':'Enumerate employers', 'document_name':'synthetic-cv.pdf', 'comprehensive':True})

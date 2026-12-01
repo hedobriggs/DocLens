@@ -6,6 +6,9 @@ from typing import Optional
 from uuid import uuid4
 from document_publication import visible_filter, replace as publish_replacement, remove as remove_points
 
+from langchain_core.callbacks import CallbackManagerForRetrieverRun
+from langchain_core.documents import Document
+from langchain_core.retrievers import BaseRetriever
 from rank_bm25 import BM25Okapi
 from sentence_transformers import CrossEncoder
 
@@ -94,6 +97,9 @@ def delete_owner(owner: str):
 # --------------------------------------------------
 
 def replace_document(name, chunks, embeddings, check=lambda: None, stage=lambda name: None, *, owner):
+    """Publish a new revision of one user's document. Chunks are LangChain Documents."""
+    chunks = [{'text': c.page_content, 'metadata': c.metadata} if isinstance(c, Document) else c
+              for c in chunks]
     return publish_replacement(client, COLLECTION_NAME, name, chunks, embeddings, check, stage, owner=owner)
 
 
@@ -299,6 +305,51 @@ def hybrid_search(
         point
         for point, _score in reranked[:limit]
     ]
+
+
+# --------------------------------------------------
+# LangChain retriever
+# --------------------------------------------------
+
+def to_documents(points) -> list[Document]:
+    """Turn Qdrant points into LangChain Documents (text + citation metadata)."""
+    return [
+        Document(
+            id=str(point.id),
+            page_content=(point.payload or {}).get("text", ""),
+            metadata={key: (point.payload or {}).get(key)
+                      for key in ("document_name", "page_number", "chunk_id")},
+        )
+        for point in points
+    ]
+
+
+class DocLensRetriever(BaseRetriever):
+    """LangChain retriever over one user's documents.
+
+    `retriever.invoke("question")` runs DocLens hybrid search (Qdrant vectors +
+    BM25 keywords, fused, then reranked by a cross-encoder) and returns
+    LangChain Documents. The owner is fixed when the retriever is created, and
+    every search is filtered to that owner's current documents, so one user
+    can never retrieve another user's text.
+    """
+
+    owner: str
+    document_name: Optional[str] = None
+    k: int = 3
+
+    def _get_relevant_documents(
+        self, query: str, *, run_manager: CallbackManagerForRetrieverRun
+    ) -> list[Document]:
+        from embeddings import create_embedding
+        points = hybrid_search(
+            query=query,
+            query_embedding=create_embedding(query),
+            limit=self.k,
+            document_name=self.document_name,
+            owner=self.owner,
+        )
+        return to_documents(points)
 
 
 # --------------------------------------------------

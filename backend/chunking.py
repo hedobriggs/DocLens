@@ -1,60 +1,41 @@
-def chunk_text(
-    text: str,
-    chunk_size: int = 1000,
-    overlap: int = 200
-) -> list[str]:
+"""Split document pages into chunks with LangChain's RecursiveCharacterTextSplitter.
 
-    text = text.strip()
+Each PDF page becomes a LangChain `Document` (page text plus metadata). The
+splitter cuts pages into chunks of about 1,000 characters with 200 characters
+of overlap, preferring to break at a paragraph, then a line, then a sentence,
+then a word. Every chunk keeps its page's metadata and gets a chunk_id such as
+"p3-c2" (page 3, chunk 2), which the app shows in citations.
+"""
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-    if not text:
-        return []
+CHUNK_SIZE = 1000
+CHUNK_OVERLAP = 200
 
+
+def make_splitter(chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP):
+    return RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=overlap,
+        separators=["\n\n", "\n", ". ", " ", ""],
+        keep_separator="end",
+        strip_whitespace=True,
+    )
+
+
+def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
+    """Split one piece of text into chunks."""
+    return make_splitter(chunk_size, overlap).split_text(text.strip())
+
+
+def split_pages(pages: list[Document], chunk_size: int = CHUNK_SIZE,
+                overlap: int = CHUNK_OVERLAP) -> list[Document]:
+    """Split page Documents into chunk Documents, numbering the chunks per page."""
+    splitter = make_splitter(chunk_size, overlap)
     chunks = []
-    start = 0
-
-    while start < len(text):
-        end = min(start + chunk_size, len(text))
-
-        # If we're not at the end, look for a better boundary.
-        if end < len(text):
-
-            search_area = text[start:end]
-
-            # Prefer paragraph → sentence → word boundary
-            split_at = search_area.rfind("\n\n")
-
-            if split_at == -1:
-                split_at = search_area.rfind(". ")
-
-            if split_at == -1:
-                split_at = search_area.rfind(" ")
-
-            # Only use the boundary if it isn't too close to the start
-            if split_at > chunk_size // 2:
-                end = start + split_at + 1
-
-        chunk = text[start:end].strip()
-
-        if chunk:
-            chunks.append(chunk)
-
-        if end >= len(text):
-            break
-
-        # Move backwards to create overlap
-        next_start = max(0, end - overlap)
-
-        # Avoid starting halfway through a word
-        if next_start > 0:
-            space = text.find(" ", next_start)
-
-            if space != -1 and space < end:
-                next_start = space + 1
-
-        # Safety check: always move forward
-        if next_start <= start:
-            next_start = end
-
-        start = next_start
-
+    for page in pages:
+        number = page.metadata["page_number"]
+        for index, text in enumerate(splitter.split_text(page.page_content.strip()), 1):
+            chunks.append(Document(page_content=text, metadata={
+                **page.metadata, "chunk_id": f"p{number}-c{index}"}))
     return chunks

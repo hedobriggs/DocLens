@@ -43,7 +43,7 @@ class UserIsolation(UploadLimits):
     def ask_as(self, user, question, document_name=SAME_NAME):
         seen = []
         def capture(**kwargs):
-            seen.extend(p.payload['text'] for p in kwargs['retrieved_chunks'])
+            seen.extend(doc.page_content for doc in kwargs['retrieved_chunks'])
             return {'answer': 'synthetic', 'source_ids': [1]}
         reranker = SimpleNamespace(predict=lambda pairs: [1.0] * len(pairs))
         with patch.object(self.main, 'generate_answer', side_effect=capture), \
