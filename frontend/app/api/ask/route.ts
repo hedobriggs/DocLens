@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, USER_HEADER, verifySession } from "../../../lib/auth";
+import { backendUrl } from "../../../lib/backend";
 
 export const runtime = "nodejs";
 
@@ -30,7 +31,7 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
 
-    const response = await fetch("http://backend:8000/ask", {
+    const response = await fetch(backendUrl("/ask"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

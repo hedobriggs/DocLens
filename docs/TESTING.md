@@ -121,3 +121,50 @@ normal down/up preserving exact data and settings; changed-password rejection an
 recovery. Both newly built packaged images were used for the final full acceptance
 run, and unrelated container/volume inventories matched afterward. Application
 logic, dependencies, auth, upload limits and worker budgets were verified unchanged.
+
+## AI evals
+
+`tests/evals/run_evals.py` checks the AI parts against synthetic documents and
+questions in `tests/evals/cases.json`:
+
+- **Retrieval** (always, no API key): the page holding each answer must be in
+  the top 3 search results for at least 90% of questions.
+- **Answer quality** (`--answers`, calls the configured LLM): the answer must
+  contain the expected facts and cite the right page for at least 80% of questions.
+
+```sh
+backend/.venv/bin/python tests/evals/run_evals.py --report /tmp/eval-report.json
+GEMINI_API_KEY=... backend/.venv/bin/python tests/evals/run_evals.py --answers
+```
+
+Add a question to `cases.json` whenever a real answer goes wrong, using
+synthetic text that reproduces the problem.
+
+## Pipeline (GitHub Actions)
+
+`.github/workflows/ci.yml` runs on every pull request and on main. Each step is
+its own numbered job, so the Actions graph shows the whole path to go-live, and
+the run's summary page has a table with every step's result:
+
+1. **Checks** (in parallel): Gitleaks secret scan, Semgrep code scan, backend
+   tests (including "user A can't see user B"), frontend lint/build/browser
+   tests, Prometheus rule check.
+2. **AI evals**: search quality, plus answer quality when `GEMINI_API_KEY` is set.
+3. **Build images**: built once, stored in GitHub Container Registry by commit.
+4. **Staging deploy and smoke test**: the whole app in Docker; real upload,
+   delete, restart and settings checks (`tests/test_compose_root.py` + `smoke.py`).
+5. **Image scan**: Trivy on both images and the Docker/Compose config.
+6. **Web scan**: ZAP baseline against a running staging copy
+   (`deploy/security/zap-rules.tsv` lists the findings that fail the build).
+7. **Code quality**: SonarQube on the home server; skipped until
+   `SONAR_HOST_URL` (variable) and `SONAR_TOKEN` (secret) are set.
+8. **Approval**: waits in the `production` environment for a reviewer (main only).
+9. **Go live**: deploys the exact tested images to the home server.
+10. **Health check**: the live app answers.
+
+One-time setup in the repository settings:
+
+- Environments → `production` → add hedobriggs as a required reviewer.
+- Secret `GEMINI_API_KEY` (optional) for the answer-quality eval.
+- Variable `HOME_SERVER_READY=true` once the home server runner (label
+  `home-server`) and `/srv/apps/doclens/.env` exist. Until then steps 7-10 are skipped.

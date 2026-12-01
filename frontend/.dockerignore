@@ -30,6 +30,7 @@
 !eslint.config.mjs
 !lib/
 !lib/auth.ts
+!lib/backend.ts
 !next.config.ts
 !package-lock.json
 !package.json

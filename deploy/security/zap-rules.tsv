@@ -1,0 +1,7 @@
+# ZAP baseline rules: RULE_ID	ACTION(IGNORE|INFO|WARN|FAIL)	NOTE
+# Missing security headers and cookie flags fail the pipeline; the rest are warnings.
+10020	FAIL	(Anti-clickjacking header missing)
+10021	FAIL	(X-Content-Type-Options header missing)
+10010	FAIL	(Cookie without HttpOnly flag)
+10054	FAIL	(Cookie without SameSite attribute)
+10098	FAIL	(Cross-domain misconfiguration)

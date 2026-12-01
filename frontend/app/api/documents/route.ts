@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, USER_EMAIL_HEADER, USER_HEADER, sessionUser } from "../../../lib/auth";
+import { backendUrl } from "../../../lib/backend";
 
 export const runtime = "nodejs";
 
@@ -15,7 +16,7 @@ export async function GET() {
     return NextResponse.json({ detail: "Server authentication is not configured." }, { status: 503 });
   }
   try {
-    const response = await fetch("http://backend:8000/documents", {
+    const response = await fetch(backendUrl("/documents"), {
       headers: {
         "X-DocLens-Internal-Key": secret,
         [USER_HEADER]: user.id,

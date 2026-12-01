@@ -7,6 +7,7 @@ import {
   userIdForEmail,
   verifyCredentials,
 } from "../../../../lib/auth";
+import { backendUrl } from "../../../../lib/backend";
 
 export const runtime = "nodejs";
 
@@ -29,7 +30,7 @@ export async function POST(request: NextRequest) {
       body.password
     );
     try {
-  await fetch("http://backend:8000/internal/auth-event", {
+  await fetch(backendUrl("/internal/auth-event"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

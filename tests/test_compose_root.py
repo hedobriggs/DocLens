@@ -71,11 +71,11 @@ def main():
             # Config is kept in memory; private inputs are never exported.
             config = json.loads(compose('config', '--format', 'json', capture=True).stdout)
             assert config['name'] == project
-            assert set(config['services']) == {'setup','backend','frontend','qdrant'}
+            assert set(config['services']) == {'setup','backend','frontend','qdrant','postgres','minio','worker'}
             backend, frontend = [config['services'][s] for s in ['backend','frontend']]
             assert int(backend['mem_limit']) == 1536*1024**2 and float(backend['cpus']) == 2
             assert int(frontend['mem_limit']) == 512*1024**2
-            assert not backend.get('ports') and not config['services']['qdrant'].get('ports')
+            assert not any(config['services'][name].get('ports') for name in ('backend','qdrant','postgres','minio','worker'))
             assert all(p['host_ip']=='127.0.0.1' for p in frontend['ports'])
             assert 'GEMINI_API_KEY' not in frontend['environment']
             assert 'DOCLENS_ADMIN_PASSWORD_HASH' not in backend['environment']

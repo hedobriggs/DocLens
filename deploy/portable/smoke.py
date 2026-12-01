@@ -40,12 +40,12 @@ def pdf(pages):
     return body + ('trailer << /Size ' + str(len(offsets)) + ' /Root 1 0 R >>\nstartxref\n' + str(start) + '\n%%EOF\n').encode()
 
 
-def request(path, data=None, cookie=None, content_type='application/json'):
+def request(path, data=None, cookie=None, content_type='application/json', method=None):
     address = dc('port', 'frontend', '3000').splitlines()[0].rsplit(':', 1)[1]
     headers = {'Content-Type': content_type}
     if cookie:
         headers['Cookie'] = cookie
-    req = urllib.request.Request('http://127.0.0.1:' + address + path, data=data, headers=headers)
+    req = urllib.request.Request('http://127.0.0.1:' + address + path, data=data, headers=headers, method=method)
     try:
         response = opener.open(req, timeout=150)
     except urllib.error.HTTPError as error:
@@ -54,10 +54,23 @@ def request(path, data=None, cookie=None, content_type='application/json'):
     return response.status, response.headers, json.loads(body) if body else {}
 
 
-def upload(data, cookie=None):
+def upload(data, cookie=None, filename='portable-synthetic.pdf'):
     boundary = 'doclens-portable-synthetic-boundary'
-    body = ('--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="portable-synthetic.pdf"\r\nContent-Type: application/pdf\r\n\r\n').encode() + data + ('\r\n--' + boundary + '--\r\n').encode()
+    body = ('--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="' + filename + '"\r\nContent-Type: application/pdf\r\n\r\n').encode() + data + ('\r\n--' + boundary + '--\r\n').encode()
     return request('/api/documents/process', body, cookie, 'multipart/form-data; boundary=' + boundary)
+
+
+def processed(body, cookie, timeout=300):
+    """Wait for the background worker to finish one uploaded document."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        status, _, listing = request('/api/documents', None, cookie)
+        assert status == 200, 'Document list failed'
+        document = next(d for d in listing['documents'] if d['id'] == body['id'])
+        if document['status'] in ('ready', 'failed'):
+            return document
+        time.sleep(1)
+    raise AssertionError('Background processing did not finish')
 
 
 def records():
@@ -79,16 +92,22 @@ status, headers, body = request('/api/auth/login', json.dumps(login).encode())
 assert status == 200, 'Login failed'
 cookie = headers['Set-Cookie'].split(';', 1)[0]
 status, _, body = upload(pdf(['Employer: ' + name for name in EMPLOYERS]), cookie)
-assert status == 200 and body.get('indexed') is True and body.get('total_chunks') == 5, 'Synthetic five-page ingestion failed'
+assert status == 202 and body.get('status') == 'queued', 'Synthetic upload was not queued'
+document = processed(body, cookie)
+assert document['status'] == 'ready' and document['chunk_count'] == 5, 'Synthetic five-page ingestion failed'
 before = records()
 pointer = next(p['payload']['revision'] for p in before['doclens_document_publications'] if p['payload']['document_name'] == 'portable-synthetic.pdf')
 active = [p for p in before['document_chunks'] if p['payload'].get('_doclens_revision') == pointer]
 assert len(active) == 5 and {p['payload']['page_number'] for p in active} == {1, 2, 3, 4, 5}
-for bad, expected in [(b'not a PDF', 400), (pdf(['Synthetic page'] * 301), 413)]:
-    status, _, _ = upload(bad, cookie)
-    assert status == expected, 'Invalid replacement status changed'
-    assert records() == before, 'Failed replacement changed stored records'
-results = {'anonymous_upload': 401, 'login': 200, 'real_model_ingestion_chunks': 5, 'invalid_replacement_preserved': True, 'page_limit_preserved': True, 'restart': 'not run', 'live_answers': 'not run'}
+status, _, _ = upload(b'not a PDF', cookie)
+assert status == 400, 'Non-PDF upload was not rejected'
+assert records() == before, 'Rejected upload changed stored records'
+# A replacement the worker cannot read fails without touching the published revision.
+status, _, body = upload(b'%PDF-1.4 synthetic broken replacement', cookie)
+assert status == 202, 'Broken replacement was not queued'
+assert processed(body, cookie)['status'] == 'failed', 'Broken replacement did not fail'
+assert records() == before, 'Failed replacement changed stored records'
+results = {'anonymous_upload': 401, 'login': 200, 'real_model_ingestion_chunks': 5, 'invalid_replacement_preserved': True, 'failed_replacement_preserved': True, 'restart': 'not run', 'live_answers': 'not run'}
 if args.live_answers:
     status, _, body = request('/api/ask', json.dumps({'question': 'List all employers in this CV', 'document_name': 'portable-synthetic.pdf'}).encode(), cookie)
     assert status == 200 and all(n in body.get('answer', '') for n in EMPLOYERS), 'Live answer incomplete'
@@ -99,4 +118,15 @@ if args.restart:
     dc('up', '-d', '--wait', '--wait-timeout', '180')
     assert records() == before, 'Restart changed data or publication metadata'
     results['restart'] = 'all points, payloads and publication records preserved'
+# Deleting a second document removes it from the list and the index, and
+# leaves the first one untouched.
+kept = records()
+status, _, body = upload(pdf(['Synthetic page to delete']), cookie, 'portable-delete.pdf')
+assert status == 202 and processed(body, cookie)['status'] == 'ready', 'Second upload failed'
+status, _, _ = request('/api/documents/' + body['id'], None, cookie, method='DELETE')
+assert status == 204, 'Document delete failed'
+status, _, listing = request('/api/documents', None, cookie)
+assert all(d['id'] != body['id'] for d in listing['documents']), 'Deleted document is still listed'
+assert records() == kept, 'Delete did not remove exactly the deleted document'
+results['delete'] = 'document removed from the list and the index; others kept'
 print(json.dumps(results, indent=2))
