@@ -7,7 +7,7 @@ const mode=process.argv[2]||'after',out=path.resolve(process.argv[3]||'/tmp/docl
 fs.mkdirSync(path.join(out,'screenshots'),{recursive:true});let child,browser,reviewPage;
 (async()=>{
  const secret=crypto.randomBytes(32).toString('hex');const {SignJWT}=await import(req.resolve('jose'));
- const token=await new SignJWT({role:'admin'}).setProtectedHeader({alg:'HS256'}).setIssuer('doclens').setAudience('doclens-frontend').setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
+ const token=await new SignJWT({role:'admin'}).setSubject('local:synthetic-ui-user').setProtectedHeader({alg:'HS256'}).setIssuer('doclens').setAudience('doclens-frontend').setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
  const socket=http.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));
  const log=fs.openSync(path.join(out,mode+'-next.log'),'w');
  child=spawn('node',['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port',String(port)],{cwd:path.join(root,'frontend'),env:{...process.env,DOCLENS_SESSION_SECRET:secret,DOCLENS_PLATFORM_ENABLED:'0',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore',log,log]});

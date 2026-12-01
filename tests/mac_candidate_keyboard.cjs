@@ -9,7 +9,7 @@ const results={cases:[],errors:[],method:'Hold hydration scripts; require disabl
 const save=()=>fs.writeFileSync(path.join(out,'results.json'),JSON.stringify(results,null,2)+'\n');
 (async()=>{
  const {SignJWT}=await import(req.resolve('jose')),secret=crypto.randomBytes(32).toString('hex');
- const token=await new SignJWT({role:'admin'}).setProtectedHeader({alg:'HS256'}).setIssuer('doclens').setAudience('doclens-frontend').setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
+ const token=await new SignJWT({role:'admin'}).setSubject('local:synthetic-ui-user').setProtectedHeader({alg:'HS256'}).setIssuer('doclens').setAudience('doclens-frontend').setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
  const socket=http.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));const origin=`http://127.0.0.1:${port}`;
  const log=fs.openSync(path.join(out,'next.log'),'w');child=spawn('node',['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port',String(port)],{cwd:path.join(root,'frontend'),env:{...process.env,DOCLENS_SESSION_SECRET:secret,DOCLENS_PLATFORM_ENABLED:'0',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore',log,log]});
  await expect.poll(async()=>{if(child.exitCode!==null)throw Error('Next exited');try{return (await fetch(origin)).status}catch{return 0}},{timeout:20000}).toBe(200);

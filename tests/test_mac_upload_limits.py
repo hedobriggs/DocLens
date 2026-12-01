@@ -23,6 +23,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import PointStruct
 
 ROOT = Path(__file__).resolve().parents[1]
+OWNER = 'synthetic-user-a'
 sys.path.insert(0, str(ROOT / 'backend'))
 
 
@@ -62,7 +63,7 @@ class UploadLimits(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.storage.client = QdrantClient(path=self.temp.name, force_disable_check_same_thread=True)
         self.api = TestClient(self.main.app);self.api.__enter__()
-        self.headers = {'X-DocLens-Internal-Key':'synthetic-limits-key'}
+        self.headers = {'X-DocLens-Internal-Key':'synthetic-limits-key', 'X-DocLens-User':OWNER}
         self.data = pdf()
         self.addCleanup(self.temp.cleanup)
         self.addCleanup(self.storage.client.close)
@@ -71,42 +72,41 @@ class UploadLimits(unittest.TestCase):
     def test_hybrid_search_uses_one_revision_when_publication_races_dense_and_bm25(self):
         from types import SimpleNamespace
         vector = [1.0] + [0.0] * 383
-        for legacy in (True, False):
-            for scoped in (True, False):
-                with self.subTest(legacy=legacy, scoped=scoped):
-                    # Isolate global searches from earlier subtests too.
-                    if self.storage.client.collection_exists(self.storage.COLLECTION_NAME):
-                        self.storage.client.delete_collection(self.storage.COLLECTION_NAME)
-                    if self.storage.client.collection_exists(self.publication.CATALOG):
-                        self.storage.client.delete_collection(self.publication.CATALOG)
-                    old = self.old(legacy=legacy)
-                    original_query = self.storage.client.query_points
-                    parts = [
-                        {'text': text, 'metadata': {'document_name': 'existing.pdf',
-                            'page_number': 1, 'chunk_id': f'p1-c{i}'}}
-                        for i, text in enumerate(('needle replacement evidence', 'unrelated wording', 'different terms'))
-                    ]
-                    def publish_after_dense(*args, **kwargs):
-                        result = original_query(*args, **kwargs)
-                        self.storage.replace_document('existing.pdf', parts, [vector] * 3)
-                        return result
-                    # Exercise real dense search, BM25, fusion and publication;
-                    # only reranker scores are controlled (no model download).
-                    reranker = SimpleNamespace(predict=lambda pairs: [1.0] * len(pairs))
-                    with patch.object(self.storage.client, 'query_points', side_effect=publish_after_dense), \
-                         patch.object(self.storage, 'get_reranker', return_value=reranker), \
-                         patch.object(sys.modules['embeddings'], 'inference_lock', threading.RLock(), create=True):
-                        results = self.storage.hybrid_search('needle', vector, limit=10,
-                            document_name='existing.pdf' if scoped else None)
-                    self.assertEqual({str(p.id) for p in results}, old)
-                    current = {str(p.id) for p in self.visible()}
-                    self.assertEqual(len(current), 3)
-                    self.assertFalse(current & old)
-                    with patch.object(self.storage, 'get_reranker', return_value=reranker), \
-                         patch.object(sys.modules['embeddings'], 'inference_lock', threading.RLock(), create=True):
-                        subsequent = self.storage.hybrid_search('needle', vector, limit=10,
-                            document_name='existing.pdf' if scoped else None)
-                    self.assertEqual({str(p.id) for p in subsequent}, current)
+        for scoped in (True, False):
+            with self.subTest(scoped=scoped):
+                # Isolate global searches from earlier subtests too.
+                if self.storage.client.collection_exists(self.storage.COLLECTION_NAME):
+                    self.storage.client.delete_collection(self.storage.COLLECTION_NAME)
+                if self.storage.client.collection_exists(self.publication.CATALOG):
+                    self.storage.client.delete_collection(self.publication.CATALOG)
+                old = self.old()
+                original_query = self.storage.client.query_points
+                parts = [
+                    {'text': text, 'metadata': {'document_name': 'existing.pdf',
+                        'page_number': 1, 'chunk_id': f'p1-c{i}'}}
+                    for i, text in enumerate(('needle replacement evidence', 'unrelated wording', 'different terms'))
+                ]
+                def publish_after_dense(*args, **kwargs):
+                    result = original_query(*args, **kwargs)
+                    self.storage.replace_document('existing.pdf', parts, [vector] * 3, owner=OWNER)
+                    return result
+                # Exercise real dense search, BM25, fusion and publication;
+                # only reranker scores are controlled (no model download).
+                reranker = SimpleNamespace(predict=lambda pairs: [1.0] * len(pairs))
+                with patch.object(self.storage.client, 'query_points', side_effect=publish_after_dense), \
+                     patch.object(self.storage, 'get_reranker', return_value=reranker), \
+                     patch.object(sys.modules['embeddings'], 'inference_lock', threading.RLock(), create=True):
+                    results = self.storage.hybrid_search('needle', vector, limit=10,
+                        document_name='existing.pdf' if scoped else None, owner=OWNER)
+                self.assertEqual({str(p.id) for p in results}, old)
+                current = {str(p.id) for p in self.visible()}
+                self.assertEqual(len(current), 3)
+                self.assertFalse(current & old)
+                with patch.object(self.storage, 'get_reranker', return_value=reranker), \
+                     patch.object(sys.modules['embeddings'], 'inference_lock', threading.RLock(), create=True):
+                    subsequent = self.storage.hybrid_search('needle', vector, limit=10,
+                        document_name='existing.pdf' if scoped else None, owner=OWNER)
+                self.assertEqual({str(p.id) for p in subsequent}, current)
 
     def upload(self, data=None, name='existing.pdf'):
         return self.api.post('/documents/process',headers=self.headers,
@@ -114,7 +114,7 @@ class UploadLimits(unittest.TestCase):
 
     def visible(self, name='existing.pdf'):
         return self.storage.client.scroll(self.storage.COLLECTION_NAME,
-            scroll_filter=self.publication.visible_filter(self.storage.client,name),limit=1000,with_vectors=False)[0]
+            scroll_filter=self.publication.visible_filter(self.storage.client,OWNER,name),limit=1000,with_vectors=False)[0]
 
     def old(self, legacy=False):
         chunk={'text':'Original synthetic evidence', 'metadata':{'document_name':'existing.pdf','page_number':1,'chunk_id':'p1-c1'}}
@@ -123,8 +123,15 @@ class UploadLimits(unittest.TestCase):
         if legacy:
             self.storage.create_collection()
             self.storage.client.upsert(self.storage.COLLECTION_NAME,points=[PointStruct(id=str(uuid4()),vector=vector,payload={'text':part['text'],**part['metadata']}) for part in chunks],wait=True)
-        else:self.storage.replace_document('existing.pdf',chunks,[vector]*len(chunks))
+        else:self.storage.replace_document('existing.pdf',chunks,[vector]*len(chunks),owner=OWNER)
         return {str(p.id) for p in self.visible()}
+
+    def test_unowned_legacy_points_are_never_visible(self):
+        # Points written before per-user ownership have no owner: hidden from everyone.
+        self.old(legacy=True)
+        self.assertEqual(self.visible(), [])
+        self.assertEqual(self.storage.list_documents(OWNER), [])
+        self.assertEqual(self.storage.search_chunks([1.0]+[0.0]*383, 10, owner=OWNER), [])
 
     def test_health_and_metrics_responsive_and_second_upload_rejected_while_embedding_busy(self):
         started=threading.Event();release=threading.Event()
@@ -154,7 +161,7 @@ class UploadLimits(unittest.TestCase):
         self.assertEqual({str(p.id) for p in self.visible()},old)
 
     def test_embedding_failure_preserves_existing_points_and_hides_exception_text(self):
-        old=self.old(legacy=True)
+        old=self.old()
         with patch('embeddings.create_embeddings',side_effect=RuntimeError('sensitive-value-must-not-appear')):
             with self.assertLogs('doclens',level='WARNING') as logs:response=self.upload()
         self.assertEqual(response.status_code,503)
@@ -180,35 +187,33 @@ class UploadLimits(unittest.TestCase):
         self.assertEqual(self.upload().status_code,200)
 
     def test_partial_batch_and_pointer_failure_preserve_all_read_paths(self):
-        for legacy in (True,False):
-            with self.subTest(legacy=legacy):
-                old=self.old(legacy=legacy)
-                chunks=[{'text':'Replacement hidden wording', 'metadata':{'document_name':'existing.pdf','page_number':2,'chunk_id':f'p2-c{i}'}} for i in range(205)]
-                vectors=[[1.0]+[0.0]*383 for _ in chunks]
-                upsert=self.storage.client.upsert;count=0
-                def fail_second(collection_name,*args,**kwargs):
-                    nonlocal count
-                    if collection_name==self.storage.COLLECTION_NAME:
-                        count+=1
-                        if count==2:raise ConnectionError('synthetic batch outage')
-                    return upsert(collection_name,*args,**kwargs)
-                with patch.object(self.storage.client,'upsert',side_effect=fail_second):
-                    with self.assertRaises(ConnectionError):self.storage.replace_document('existing.pdf',chunks,vectors)
-                self.assertEqual({str(p.id) for p in self.visible()},old)
-                self.assertEqual({str(p.id) for p in self.storage.search_chunks(vectors[0],10,'existing.pdf')},old)
-                self.assertEqual({str(p.id) for p in self.storage.search_chunks_bm25('Original',10,'existing.pdf')},{str(p.id) for p in self.visible() if 'Original' in p.payload['text']})
-                self.assertEqual(self.storage.list_documents(),[{'name':'existing.pdf','status':'Ready','chunks':len(old)}])
-                def fail_pointer(collection_name,*args,**kwargs):
-                    if collection_name==self.publication.CATALOG:raise ConnectionError('synthetic pointer outage')
-                    return upsert(collection_name,*args,**kwargs)
-                with patch.object(self.storage.client,'upsert',side_effect=fail_pointer):
-                    with self.assertRaises(ConnectionError):self.storage.replace_document('existing.pdf',chunks[:1],vectors[:1])
-                self.assertEqual({str(p.id) for p in self.visible()},old)
-                self.storage.replace_document('existing.pdf',chunks[:1],vectors[:1])
-                self.assertEqual(len(self.visible()),1)
-                self.assertTrue(all(p.payload['text']=='Replacement hidden wording' for p in self.visible()))
-                raw=self.storage.client.retrieve(self.storage.COLLECTION_NAME,ids=list(old),with_payload=True)
-                self.assertEqual(len(raw),len(old))
+        old=self.old()
+        chunks=[{'text':'Replacement hidden wording', 'metadata':{'document_name':'existing.pdf','page_number':2,'chunk_id':f'p2-c{i}'}} for i in range(205)]
+        vectors=[[1.0]+[0.0]*383 for _ in chunks]
+        upsert=self.storage.client.upsert;count=0
+        def fail_second(collection_name,*args,**kwargs):
+            nonlocal count
+            if collection_name==self.storage.COLLECTION_NAME:
+                count+=1
+                if count==2:raise ConnectionError('synthetic batch outage')
+            return upsert(collection_name,*args,**kwargs)
+        with patch.object(self.storage.client,'upsert',side_effect=fail_second):
+            with self.assertRaises(ConnectionError):self.storage.replace_document('existing.pdf',chunks,vectors,owner=OWNER)
+        self.assertEqual({str(p.id) for p in self.visible()},old)
+        self.assertEqual({str(p.id) for p in self.storage.search_chunks(vectors[0],10,'existing.pdf',owner=OWNER)},old)
+        self.assertEqual({str(p.id) for p in self.storage.search_chunks_bm25('Original',10,'existing.pdf',owner=OWNER)},{str(p.id) for p in self.visible() if 'Original' in p.payload['text']})
+        self.assertEqual(self.storage.list_documents(OWNER),[{'name':'existing.pdf','status':'Ready','chunks':len(old)}])
+        def fail_pointer(collection_name,*args,**kwargs):
+            if collection_name==self.publication.CATALOG:raise ConnectionError('synthetic pointer outage')
+            return upsert(collection_name,*args,**kwargs)
+        with patch.object(self.storage.client,'upsert',side_effect=fail_pointer):
+            with self.assertRaises(ConnectionError):self.storage.replace_document('existing.pdf',chunks[:1],vectors[:1],owner=OWNER)
+        self.assertEqual({str(p.id) for p in self.visible()},old)
+        self.storage.replace_document('existing.pdf',chunks[:1],vectors[:1],owner=OWNER)
+        self.assertEqual(len(self.visible()),1)
+        self.assertTrue(all(p.payload['text']=='Replacement hidden wording' for p in self.visible()))
+        raw=self.storage.client.retrieve(self.storage.COLLECTION_NAME,ids=list(old),with_payload=True)
+        self.assertEqual(len(raw),len(old))
 
     def test_catalog_survives_reopen_and_existing_citation_metadata_is_preserved(self):
         old=self.old()
@@ -225,7 +230,7 @@ class UploadLimits(unittest.TestCase):
             calls+=1
             if calls>=3:raise TimeoutError('synthetic cancellation')
         chunks=[{'text':'hidden', 'metadata':{'document_name':'existing.pdf','page_number':2,'chunk_id':f'p2-c{i}'}} for i in range(205)]
-        with self.assertRaises(TimeoutError):self.storage.replace_document('existing.pdf',chunks,[[1.0]+[0.0]*383 for _ in chunks],check=check)
+        with self.assertRaises(TimeoutError):self.storage.replace_document('existing.pdf',chunks,[[1.0]+[0.0]*383 for _ in chunks],check=check,owner=OWNER)
         self.assertEqual({str(p.id) for p in self.visible()},old)
 
     def test_auth_declared_size_chunked_size_and_body_deadline_before_parsing(self):
@@ -244,7 +249,8 @@ class UploadLimits(unittest.TestCase):
             await self.uploads.UploadGate(downstream)(scope,receive,send)
             return sent[0]['status'],reads
         status,reads=asyncio.run(run([],[]));self.assertEqual((status,reads),(401,0))
-        auth=[(b'x-doclens-internal-key',b'synthetic-limits-key')]
+        status,reads=asyncio.run(run([(b'x-doclens-internal-key',b'synthetic-limits-key')],[]));self.assertEqual((status,reads),(400,0))
+        auth=[(b'x-doclens-internal-key',b'synthetic-limits-key'),(b'x-doclens-user',OWNER.encode())]
         status,reads=asyncio.run(run(auth+[(b'content-length',b'999999999')],[]));self.assertEqual((status,reads),(413,0))
         with patch.object(self.uploads,'MAX_BODY_BYTES',1024):
             status,reads=asyncio.run(run(auth,[{'type':'http.request','body':b'x'*1025,'more_body':True}]))
@@ -278,7 +284,7 @@ class UploadLimits(unittest.TestCase):
             if collection==self.publication.CATALOG:raise ConnectionError('synthetic acknowledgement loss after commit')
             return result
         with patch.object(self.storage.client,'upsert',side_effect=lose_ack):
-            with self.assertRaises(ConnectionError):self.storage.replace_document('existing.pdf',chunks,[[1.0]+[0.0]*383]*2)
+            with self.assertRaises(ConnectionError):self.storage.replace_document('existing.pdf',chunks,[[1.0]+[0.0]*383]*2,owner=OWNER)
         self.assertEqual(len(self.visible()),2)
         self.assertTrue(all(p.payload['text']=='Complete new evidence' for p in self.visible()))
         self.assertEqual(len(self.storage.client.retrieve(self.storage.COLLECTION_NAME,ids=list(old))),len(old))

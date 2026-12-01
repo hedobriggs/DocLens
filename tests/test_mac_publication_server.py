@@ -14,6 +14,7 @@ from qdrant_client.models import Distance
 from docker_helpers import docker, ready
 
 COLLECTION='document_chunks'
+OWNER='synthetic-user-a'
 VECTOR=[1.0]+[0.0]*383
 
 
@@ -39,18 +40,19 @@ class PublicationServer(unittest.TestCase):
         self.document=uuid4().hex+'.pdf'
 
     def ids(self):
-        return {str(p.id) for p in self.client.scroll(COLLECTION,scroll_filter=visible_filter(self.client,self.document),limit=1000)[0]}
+        return {str(p.id) for p in self.client.scroll(COLLECTION,scroll_filter=visible_filter(self.client,OWNER,self.document),limit=1000)[0]}
 
     def old(self,legacy):
         parts=chunks(self.document,3,'Original synthetic text')
         if legacy:
             ensure_collection(self.client,COLLECTION,384,Distance.COSINE)
             self.client.upsert(COLLECTION,points=[PointStruct(id=str(uuid4()),vector=VECTOR,payload={'text':c['text'],**c['metadata']}) for c in parts],wait=True)
-        else:replace(self.client,COLLECTION,self.document,parts,[VECTOR]*3)
+        else:replace(self.client,COLLECTION,self.document,parts,[VECTOR]*3,owner=OWNER)
         return self.ids()
 
     def test_partial_batch_and_failed_pointer_leave_exact_existing_view(self):
-        for legacy in (True,False):
+        # Unowned legacy points are never visible (see test_user_isolation.py).
+        for legacy in (False,):
             with self.subTest(legacy=legacy):
                 self.document=uuid4().hex+'.pdf';old=self.old(legacy);parts=chunks(self.document,205)
                 original=self.client.upsert;calls=0
@@ -61,15 +63,15 @@ class PublicationServer(unittest.TestCase):
                         if calls==2:raise ConnectionError('synthetic server batch failure')
                     return original(collection,*args,**kwargs)
                 with patch.object(self.client,'upsert',side_effect=fail_second):
-                    with self.assertRaises(ConnectionError):replace(self.client,COLLECTION,self.document,parts,[VECTOR]*len(parts))
+                    with self.assertRaises(ConnectionError):replace(self.client,COLLECTION,self.document,parts,[VECTOR]*len(parts),owner=OWNER)
                 self.assertEqual(self.ids(),old)
                 self.assertEqual({str(p.id) for p in self.client.query_points(COLLECTION,query=VECTOR,
-                    query_filter=visible_filter(self.client,self.document),limit=10).points},old)
+                    query_filter=visible_filter(self.client,OWNER,self.document),limit=10).points},old)
                 def fail_pointer(collection,*args,**kwargs):
                     if collection==CATALOG:raise ConnectionError('synthetic server pointer failure')
                     return original(collection,*args,**kwargs)
                 with patch.object(self.client,'upsert',side_effect=fail_pointer):
-                    with self.assertRaises(ConnectionError):replace(self.client,COLLECTION,self.document,parts[:1],[VECTOR])
+                    with self.assertRaises(ConnectionError):replace(self.client,COLLECTION,self.document,parts[:1],[VECTOR],owner=OWNER)
                 self.assertEqual(self.ids(),old)
                 self.assertEqual(len(self.client.retrieve(COLLECTION,ids=list(old))),3)
 
@@ -80,12 +82,12 @@ class PublicationServer(unittest.TestCase):
             if collection==CATALOG:raise ConnectionError('synthetic lost server acknowledgement')
             return result
         with patch.object(self.client,'upsert',side_effect=lose_ack):
-            with self.assertRaises(ConnectionError):replace(self.client,COLLECTION,self.document,parts,[VECTOR]*2)
+            with self.assertRaises(ConnectionError):replace(self.client,COLLECTION,self.document,parts,[VECTOR]*2,owner=OWNER)
         new=self.ids();self.assertEqual(len(new),2);self.assertFalse(new&old)
         self.assertEqual(len(self.client.retrieve(COLLECTION,ids=list(old))),3)
         reconnected=QdrantClient(url=self.url,timeout=5,trust_env=False)
         try:
-            points=reconnected.scroll(COLLECTION,scroll_filter=visible_filter(reconnected,self.document),limit=100)[0]
+            points=reconnected.scroll(COLLECTION,scroll_filter=visible_filter(reconnected,OWNER,self.document),limit=100)[0]
             self.assertEqual({str(p.id) for p in points},new)
         finally:reconnected.close()
 

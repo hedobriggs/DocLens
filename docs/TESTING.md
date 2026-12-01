@@ -24,6 +24,7 @@ environment (the prepared cloud checkout uses `backend/.venv/bin/python`):
 backend/.venv/bin/python tests/test_mac_upload_limits.py
 backend/.venv/bin/python tests/test_mac_document_coverage.py
 backend/.venv/bin/python tests/test_mac_publication_server.py
+backend/.venv/bin/python tests/test_user_isolation.py
 ```
 
 The first two use real PDF parsing/local Qdrant with controlled inference/provider

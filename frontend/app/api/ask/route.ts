@@ -1,17 +1,17 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { SESSION_COOKIE, verifySession } from "../../../lib/auth";
+import { SESSION_COOKIE, USER_HEADER, verifySession } from "../../../lib/auth";
 
 export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
   const cookieStore = await cookies();
-  const authenticated = await verifySession(
+  const userId = await verifySession(
     cookieStore.get(SESSION_COOKIE)?.value
   );
 
-  if (!authenticated) {
+  if (!userId) {
     return NextResponse.json(
       { detail: "Please sign in again." },
       { status: 401 }
@@ -35,6 +35,7 @@ export async function POST(request: NextRequest) {
       headers: {
         "Content-Type": "application/json",
         "X-DocLens-Internal-Key": secret,
+        [USER_HEADER]: userId,
       },
       body: JSON.stringify(body),
       cache: "no-store",

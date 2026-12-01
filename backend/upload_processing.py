@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from chunking import chunk_text
+from ownership import valid_user_id
 
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_BODY_BYTES = MAX_FILE_BYTES + 65536
@@ -60,10 +61,14 @@ class UploadGate:
             return await error(503, 'Backend authentication is not configured.')
         if not supplied or not secrets.compare_digest(secret, supplied):
             return await error(401, 'Unauthorized.')
+        owner = valid_user_id(headers.get(b'x-doclens-user', b''))
+        if owner is None:
+            return await error(400, 'A signed-in user is required.')
         if not _admission.acquire(blocking=False):
             return await error(429, 'Another PDF is processing. Try again when it finishes.')
         lease = Lease()
         scope.setdefault('state', {})['upload_lease'] = lease
+        scope['state']['owner'] = owner
         try:
             length = headers.get(b'content-length')
             if length is not None:
@@ -150,7 +155,7 @@ def extract(data, budget):
         return pages
 
 
-def work(data, name, budget, extract_only):
+def work(data, name, budget, extract_only, owner):
     try:
         pages = extract(data, budget)
         budget.enter('chunking')
@@ -170,7 +175,7 @@ def work(data, name, budget, extract_only):
         from vector_store import replace_document
         budget.enter('embedding')
         vectors = create_embeddings([c['text'] for c in chunks], check=budget.check)
-        replace_document(name, chunks, vectors, check=budget.check, stage=budget.enter)
+        replace_document(name, chunks, vectors, check=budget.check, stage=budget.enter, owner=owner)
         logger.info('PDF processed | bytes=%d | pages=%d | chunks=%d', len(data), len(pages), len(chunks))
         return {'filename': name, 'total_chunks': len(chunks), 'indexed': True}
     except HTTPException as error:
@@ -199,7 +204,7 @@ async def handle(request, extract_only=False):
             raise HTTPException(413, 'PDF must contain 1 byte to 32 MiB.')
     budget = Budget()
     lease = request.state.upload_lease
-    future = _pool.submit(work, data, name, budget, extract_only)
+    future = _pool.submit(work, data, name, budget, extract_only, request.state.owner)
     lease.transferred = True
     future.add_done_callback(lambda _: lease.release())
     waiting = asyncio.wrap_future(future)
