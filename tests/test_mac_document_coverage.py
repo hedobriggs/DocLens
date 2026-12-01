@@ -41,14 +41,12 @@ class Coverage(UploadLimits):
         self.assertEqual(sum(name in first_three for name in EMPLOYERS), 2,
                          'Reproduce omission: three passages leave out three employers')
         expected = [i for i,p in enumerate(points, 1) if 'Employer:' in p.payload['text']]
-        def provider(**kwargs):
-            prompt = kwargs['contents']
+        def provider(prompt):
             for employer in EMPLOYERS:
                 self.assertIn(employer, prompt)
             self.assertIn('Read EVERY supplied source', prompt)
-            return SimpleNamespace(text=json.dumps({'answer': '; '.join(EMPLOYERS),
-                                                      'source_ids': expected}))
-        with patch.object(self.generation.client.models, 'generate_content', side_effect=provider), \
+            return json.dumps({'answer': '; '.join(EMPLOYERS), 'source_ids': expected}), None, None
+        with patch.dict(self.generation.PROVIDERS, {'gemini': provider}), \
              patch.object(self.main, 'generate_answer', self.generation.generate_answer), \
              patch.object(self.main, 'create_embedding', side_effect=AssertionError('No ranking for exhaustive requests')):
             r = self.api.post('/ask', headers=self.headers, json={

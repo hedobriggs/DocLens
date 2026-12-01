@@ -49,6 +49,7 @@ class UploadLimits(unittest.TestCase):
         modules['embeddings'].create_embedding = lambda text: [1.0]+[0.0]*383
         modules['embeddings'].create_embeddings = lambda texts, check=lambda: None, progress=lambda d, t: None: [[1.0]+[0.0]*383 for _ in texts]
         modules['generation'].generate_answer = lambda **kwargs: {'answer':'synthetic', 'source_ids':[]}
+        modules['generation'].AnswerUnavailable = type('AnswerUnavailable', (RuntimeError,), {})
         modules['sentence_transformers'].CrossEncoder = lambda *args, **kwargs: None
         cls.modules = patch.dict(sys.modules, modules); cls.modules.start()
         cls.env = patch.dict(os.environ, {'DOCLENS_SESSION_SECRET':'synthetic-limits-key'});cls.env.start()

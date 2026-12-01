@@ -10,6 +10,12 @@ x-storage-env: &storage-env
   S3_BUCKET: doclens-documents
   S3_ACCESS_KEY_ID: doclens
   S3_SECRET_ACCESS_KEY: ${DOCLENS_STORAGE_PASSWORD:?Set DOCLENS_STORAGE_PASSWORD in .env}
+  # Who writes answers: gemini (default), ollama (local model) or bedrock (Claude on AWS).
+  LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+  OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+  AWS_REGION: ${AWS_REGION:-eu-west-2}
+  BEDROCK_MODEL_ID: ${BEDROCK_MODEL_ID:-anthropic.claude-opus-5-5}
   # Optional: email for the 7-day auto-delete warning. Leave empty to skip email.
   SMTP_HOST: ${SMTP_HOST:-}
   SMTP_PORT: ${SMTP_PORT:-587}
@@ -17,8 +23,8 @@ x-storage-env: &storage-env
   SMTP_PASSWORD: ${SMTP_PASSWORD:-}
   SMTP_FROM: ${SMTP_FROM:-}
   DOCLENS_PUBLIC_URL: ${DOCLENS_PUBLIC_URL:-}
-  NO_PROXY: qdrant,backend,postgres,minio,localhost,127.0.0.1
-  no_proxy: qdrant,backend,postgres,minio,localhost,127.0.0.1
+  NO_PROXY: qdrant,backend,postgres,minio,ollama,localhost,127.0.0.1
+  no_proxy: qdrant,backend,postgres,minio,ollama,localhost,127.0.0.1
 x-frontend-build: &frontend-build
   context: ./frontend
   dockerfile: ../deploy/portable/Dockerfile.frontend

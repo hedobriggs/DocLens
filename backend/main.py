@@ -19,7 +19,7 @@ from vector_store import (
     hybrid_search, complete_document_context,
 )
 from document_coverage import needs_document_coverage, CoverageUnavailable
-from generation import generate_answer
+from generation import generate_answer, AnswerUnavailable
 from ownership import require_user, USER_HEADER
 import database
 import data_controls
@@ -323,11 +323,14 @@ def ask_question(
         )
 
     # Generate grounded answer + sources actually used
-    generation_result = generate_answer(
-        question=question,
-        retrieved_chunks=results,
-        comprehensive=comprehensive,
-    )
+    try:
+        generation_result = generate_answer(
+            question=question,
+            retrieved_chunks=results,
+            comprehensive=comprehensive,
+        )
+    except AnswerUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
 
     answer = generation_result["answer"]
     source_ids = generation_result["source_ids"]

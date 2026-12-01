@@ -62,9 +62,16 @@ by 120,000 context characters and 1,500 chunks. Oversized requests fail explicit
 they do not generate a truncated “complete” list. Detection is an English heuristic
 and the API also accepts `comprehensive: true`.
 
-Gemini receives the question and retrieved context and returns source numbers.
-The API maps them back to document/page/chunk citations. Original-page viewing is
-not implemented. Model output may still be incomplete or inaccurate.
+The AI provider receives the question and retrieved context and returns source
+numbers; the API maps them back to document/page/chunk citations. `LLM_PROVIDER`
+chooses Gemini (default), Ollama (a local model on the home server) or Claude on
+Amazon Bedrock. Every call has a 60-second timeout; timeouts, lost connections, rate
+limits, server errors and unreadable replies are retried up to three times with
+growing pauses (two minutes at most overall). Permanent errors fail at once, and
+the user sees a short "temporarily unavailable" message (HTTP 503) instead of a
+server error. Logs record only the error type, never prompt or document text.
+Original-page viewing is not implemented. Model output may still be incomplete
+or inaccurate.
 
 Runtime memory controls remain backend 1,536 MiB/two CPUs and frontend 512 MiB.
 Qdrant, Docker, models and host need additional capacity. These caps are not proof
