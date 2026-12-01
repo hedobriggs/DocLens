@@ -287,9 +287,16 @@ jobs:
               image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --ignorefile /.trivyignore --quiet --format json "$image" \
               | jq -r '.Results[] | .Target as $t | .Vulnerabilities[]? | "\(.PkgName) \(.InstalledVersion) -> \(.FixedVersion) in \($t) \(.PkgPath // "") \(.PkgIdentifier.PURL // "")"'
           done
-          # Lock files and requirement files that pin a vulnerable version.
-          docker run --rm --entrypoint sh "$BACKEND_IMAGE" -c \
-            'find / -xdev \( -name "*.lock" -o -name "requirements*.txt" -o -name "pyproject.toml" -o -name "Pipfile*" -o -name "setup.cfg" \) 2>/dev/null | xargs grep -lsE "setuptools.{0,8}70\.3\.0" 2>/dev/null' || true
+          # Full details of the backend finding: the image layer it came from and the package record.
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+            image --scanners vuln --list-all-pkgs --quiet --format json "$BACKEND_IMAGE" \
+            | jq '[.Results[] | {Target, Class, Type, Packages: [.Packages[]? | select(.Name == "setuptools")], Vulns: [.Vulnerabilities[]? | select(.PkgName == "setuptools")]} | select((.Packages | length) > 0 or (.Vulns | length) > 0)]'
+          docker history --no-trunc --format '{{.CreatedBy}}' "$BACKEND_IMAGE" | cut -c1-160
+          # Every file in the image that names setuptools 70.3.0 or is an SBOM.
+          docker run --rm --user 0 --entrypoint sh "$BACKEND_IMAGE" -c '
+            echo "--- files named like setuptools:"; find / -xdev -iname "*setuptools*" -not -path "/proc/*" 2>/dev/null | grep -v "/setuptools/" ;
+            echo "--- SBOM files:"; find / -xdev \( -iname "*.cdx.json" -o -iname "*.spdx*" -o -path "*/sboms/*" -o -iname "*bom*.json" \) 2>/dev/null ;
+            echo "--- text files mentioning setuptools 70.3.0:"; grep -rlsIE "setuptools[^0-9]{0,40}70\.3\.0|70\.3\.0[^0-9]{0,40}setuptools" /usr /opt /app /etc /root /home 2>/dev/null' || true
       - name: Docker and Compose configuration
         run: >
           docker run --rm -v "$PWD:/src:ro" "$TRIVY_IMAGE"
