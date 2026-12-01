@@ -4,8 +4,9 @@ import {
   SESSION_COOKIE,
   USER_HEADER,
   sessionCookieOptions,
-  verifySession,
+  sessionUser,
 } from "../../../lib/auth";
+import { deleteSignInAccount } from "../../../lib/authentik";
 import { backendUrl } from "../../../lib/backend";
 
 export const runtime = "nodejs";
@@ -13,7 +14,8 @@ export const runtime = "nodejs";
 // Delete everything belonging to the signed-in user, then sign them out.
 // (Signing out on its own keeps all data.)
 export async function DELETE() {
-  const userId = await verifySession((await cookies()).get(SESSION_COOKIE)?.value);
+  const user = await sessionUser((await cookies()).get(SESSION_COOKIE)?.value);
+  const userId = user?.id;
   if (!userId) {
     return NextResponse.json({ detail: "Please sign in again." }, { status: 401 });
   }
@@ -31,6 +33,8 @@ export async function DELETE() {
     if (response.status !== 204) {
       return NextResponse.json(await response.json(), { status: response.status });
     }
+    // Accounts from the sign-in service (Google, LinkedIn, email) are removed there too.
+    if (userId.startsWith("oidc:") && user.email) await deleteSignInAccount(user.email);
     const signedOut = new NextResponse(null, { status: 204 });
     signedOut.cookies.set(SESSION_COOKIE, "", { ...sessionCookieOptions, maxAge: 0 });
     return signedOut;

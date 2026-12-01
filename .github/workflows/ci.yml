@@ -131,6 +131,8 @@ jobs:
         working-directory: frontend
       - name: Startup script tests
         run: node --test tests/test_bootstrap.cjs
+      - name: Sign-in tests (Authentik flow with a fake provider, login rate limit)
+        run: node --test tests/test_login_security.cjs
       - name: Browser tests
         run: |
           cd frontend && npx playwright install --with-deps chromium && cd ..

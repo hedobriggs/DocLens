@@ -4,7 +4,8 @@ Ask questions about text-based PDFs and receive answers with document/page
 citations. DocLens runs a Next.js frontend, a Python API and Qdrant using Docker.
 
 **[Installation and operation](deploy/portable/README.md)** ·
-[Architecture](docs/ARCHITECTURE.md) · [Testing](docs/TESTING.md)
+[Architecture](docs/ARCHITECTURE.md) · [Testing](docs/TESTING.md) ·
+[Sign-in setup](deploy/authentik/README.md) · [Monitoring](deploy/monitoring/README.md)
 
 ## Repository
 

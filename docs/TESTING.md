@@ -76,6 +76,7 @@ Developer-only startup validation uses Node's built-in test runner:
 
 ```sh
 node --test tests/test_bootstrap.cjs
+node --test tests/test_login_security.cjs   # after the frontend build
 python3 deploy/portable/test_packaging.py
 ```
 

@@ -124,6 +124,15 @@ services:
     build: *frontend-build
     env_file: !reset []
     entrypoint: [node, /app/bootstrap.cjs, frontend]
+    # Optional sign-in with Google, LinkedIn or email through Authentik.
+    # See deploy/authentik/README.md. Leave empty for administrator-only login.
+    environment:
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      AUTHENTIK_URL: ${AUTHENTIK_URL:-}
+      AUTHENTIK_API_TOKEN: ${AUTHENTIK_API_TOKEN:-}
+      DOCLENS_PUBLIC_URL: ${DOCLENS_PUBLIC_URL:-}
     volumes:
       - app_config:/config:ro
     depends_on:
