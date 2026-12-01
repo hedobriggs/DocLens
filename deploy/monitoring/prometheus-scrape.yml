@@ -1,0 +1,14 @@
+# Add these jobs to the home server's Prometheus (scrape_configs section).
+# Prometheus must share a Docker network with DocLens; these ports are never
+# published to the internet.
+scrape_configs:
+  - job_name: doclens-backend
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["backend:8000"]
+  - job_name: doclens-worker
+    static_configs:
+      - targets: ["worker:9100"]
+
+rule_files:
+  - doclens-alerts.yml

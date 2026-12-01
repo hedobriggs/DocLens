@@ -270,3 +270,19 @@ def mark_warned(document_ids):
         return
     with engine().begin() as db:
         db.execute(update(documents).where(documents.c.id.in_(document_ids)).values(warning_sent_at=now()))
+
+
+# --------------------------------------------------
+# Monitoring
+# --------------------------------------------------
+
+def queue_snapshot():
+    """Document counts by status, and how long the oldest waiting upload has waited."""
+    from sqlalchemy import func
+    with engine().connect() as db:
+        counts = dict(db.execute(select(documents.c.status, func.count())
+                                 .group_by(documents.c.status)).all())
+        oldest = db.execute(select(func.min(documents.c.updated_at))
+                            .where(documents.c.status == 'queued')).scalar()
+    waited = (now() - _aware(oldest)).total_seconds() if oldest is not None else 0.0
+    return counts, max(0.0, waited)

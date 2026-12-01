@@ -73,6 +73,12 @@ server error. Logs record only the error type, never prompt or document text.
 Original-page viewing is not implemented. Model output may still be incomplete
 or inaccurate.
 
+Monitoring: the API serves Prometheus metrics at `/metrics` (HTTP traffic,
+upload stages, AI calls and tokens, sign-ins, deletions, and documents by status
+with the oldest queue wait read from Postgres at scrape time). The worker serves
+its own on port 9100. `deploy/monitoring/` holds the scrape jobs, alert rules and
+a Grafana dashboard; neither port is published outside Docker.
+
 Runtime memory controls remain backend 1,536 MiB/two CPUs and frontend 512 MiB.
 Qdrant, Docker, models and host need additional capacity. These caps are not proof
 that a whole installation fits an 8 GB Mac. Pinned models are built into the
