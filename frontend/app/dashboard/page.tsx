@@ -11,11 +11,43 @@ import {
 
 import ReactMarkdown from "react-markdown";
 
+type DocumentStatus = "uploading" | "queued" | "processing" | "ready" | "failed";
+
 type Document = {
+  id: string;
   name: string;
-  status: string;
-  sizeBytes?: number;
+  status: DocumentStatus;
+  stage: string;
+  progress: number;
+  error: string | null;
+  size_bytes: number;
 };
+
+// Keep in step with DOCLENS_MAX_UPLOAD_MB / DOCLENS_MAX_PAGES on the backend.
+const MAX_UPLOAD_MB = 100;
+const MAX_PAGES = 2000;
+const POLL_MS = 2000;
+
+function isWorking(document: Document) {
+  return document.status === "uploading" || document.status === "queued" || document.status === "processing";
+}
+
+function isDocument(value: unknown): value is Document {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.id === "string" && typeof item.name === "string" &&
+    typeof item.status === "string" && Number.isInteger(item.progress);
+}
+
+function statusText(document: Document) {
+  switch (document.status) {
+    case "ready": return "Ready";
+    case "failed": return "Failed";
+    case "uploading": return "Uploading";
+    case "queued": return "Waiting to process";
+    default: return `Processing · ${document.stage} · ${document.progress}%`;
+  }
+}
 
 type Citation = {
   document_name: string;
@@ -39,6 +71,7 @@ export default function Dashboard() {
   useEffect(() => () => uploadAbortRef.current?.abort(), []);
 
   const [documents, setDocuments] = useState<Document[]>([]);
+  const [listError, setListError] = useState("");
   const [selectedDocument, setSelectedDocument] =
     useState<string | null>(null);
 
@@ -51,6 +84,32 @@ export default function Dashboard() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [isAsking, setIsAsking] = useState(false);
   const [chatError, setChatError] = useState("");
+
+  // Load this user's documents, and keep refreshing while any are processing.
+  const anyWorking = documents.some(isWorking);
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      try {
+        const response = await fetch("/api/documents", { cache: "no-store" });
+        const data = await response.json();
+        if (!response.ok || !Array.isArray(data?.documents)) throw new Error();
+        if (!cancelled) {
+          setDocuments(data.documents.filter(isDocument));
+          setListError("");
+        }
+      } catch {
+        if (!cancelled) setListError("Could not load your documents. Retrying...");
+      }
+    }
+    void load();
+    if (!anyWorking) return () => { cancelled = true; };
+    const timer = setInterval(load, POLL_MS);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [anyWorking]);
+
+  const selected = documents.find((document) => document.name === selectedDocument);
+  const selectedReady = selected?.status === "ready";
 
   // Open file picker
   function openFilePicker() {
@@ -82,8 +141,8 @@ export default function Dashboard() {
 
     if (!file || uploadAbortRef.current) return;
     setUploadNotice("");
-    if (file.size > 32 * 1024 * 1024 || file.size === 0) {
-      setUploadError("PDF must contain 1 byte to 32 MiB.");
+    if (file.size > MAX_UPLOAD_MB * 1024 * 1024 || file.size === 0) {
+      setUploadError(`PDF must contain 1 byte to ${MAX_UPLOAD_MB} MiB.`);
       event.target.value = "";
       return;
     }
@@ -100,7 +159,8 @@ export default function Dashboard() {
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     let timedOut = false;
-    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 135000);
+    // Covers the file transfer only; processing continues in the background.
+    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 360000);
 
     try {
       const formData = new FormData();
@@ -124,34 +184,21 @@ export default function Dashboard() {
         );
       }
 
-      if (data.indexed !== true || typeof data.filename !== "string" || !Number.isInteger(data.total_chunks) || data.total_chunks < 1) {
+      if (!isDocument(data)) {
         throw new Error("The document service returned an invalid upload result.");
       }
+      const queued: Document = data;
 
-      const newDocument: Document = {
-        name: data.filename,
-        status: "Ready",
-        sizeBytes: file.size,
-      };
+      setDocuments((currentDocuments) => [
+        ...currentDocuments.filter((document) => document.id !== queued.id),
+        queued,
+      ].sort((left, right) => left.name.localeCompare(right.name)));
 
-      setDocuments((currentDocuments) => {
-        const withoutExisting =
-          currentDocuments.filter(
-            (document) =>
-              document.name !== data.filename
-          );
-
-        return [
-          ...withoutExisting,
-          newDocument,
-        ];
-      });
-
-      setSelectedDocument(data.filename);
-      setUploadNotice(`${data.filename} is ready for questions.`);
+      setSelectedDocument(queued.name);
+      setUploadNotice(`${queued.name} uploaded. Processing continues in the background; you can keep working.`);
     } catch (error) {
       if (controller.signal.aborted) {
-        setUploadError(timedOut ? "Upload timed out. Check document status before retrying." : "Upload cancelled. Check document status before retrying.");
+        setUploadError(timedOut ? "Upload timed out. Check your connection and try again." : "Upload cancelled.");
       } else if (error instanceof Error) {
         setUploadError(error.message);
       } else {
@@ -315,11 +362,11 @@ export default function Dashboard() {
 
           <div className="legal-upload mb-4">
             <p id="upload-limits" className="mb-2 text-xs leading-5 text-slate-300">
-              Text-based PDFs · up to 32 MiB · 300 pages
+              Text-based PDFs · up to {MAX_UPLOAD_MB} MiB · {MAX_PAGES.toLocaleString("en-GB")} pages
             </p>
             <details className="mb-3 text-xs leading-5 text-slate-400">
               <summary className="cursor-pointer rounded">Text processing limits</summary>
-              <p className="mt-1">Up to 1,000,000 extracted characters total, 100,000 per page and 1,500 text passages. Scanned PDFs need OCR, which is not supported.</p>
+              <p className="mt-1">Up to 10,000,000 extracted characters total, 100,000 per page and 15,000 text passages. Large files are processed in the background, with progress shown below. Scanned PDFs need OCR, which is not supported yet.</p>
             </details>
             <button
               type="button"
@@ -329,7 +376,7 @@ export default function Dashboard() {
               className="w-full rounded-xl bg-blue-700 px-4 py-3 font-medium transition hover:bg-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isUploading
-                ? "Processing..."
+                ? "Uploading..."
                 : "+ Upload PDF"}
             </button>
 
@@ -337,7 +384,7 @@ export default function Dashboard() {
               {isUploading ? (
                 <>
                   <p className="break-words font-medium">{pendingFilename}</p>
-                  <p className="mt-1 text-xs leading-5">Uploading and processing. Waiting for confirmation; detailed progress is not available.</p>
+                  <p className="mt-1 text-xs leading-5">Uploading. Processing starts as soon as the file arrives.</p>
                 </>
               ) : uploadNotice}
             </div>
@@ -367,7 +414,10 @@ export default function Dashboard() {
             </span>
           </div>
 
-          <p className="mb-2 text-xs leading-5 text-slate-400">Files uploaded in this tab. Select one to set the chat’s search scope.</p>
+          <p className="mb-2 text-xs leading-5 text-slate-400">Only you can see your documents. Select a ready one to set the chat’s search scope.</p>
+          {listError && (
+            <p role="alert" className="mb-2 text-xs leading-5 text-red-300">{listError}</p>
+          )}
           <div className="space-y-2">
             {documents.length === 0 && (
               <p className="px-2 py-2 text-sm text-slate-400">
@@ -381,7 +431,7 @@ export default function Dashboard() {
 
               return (
                 <button
-                  key={document.name}
+                  key={document.id}
                   type="button"
                   aria-pressed={isSelected}
                   title={document.name}
@@ -399,10 +449,25 @@ export default function Dashboard() {
                   </p>
 
                   <p className="doclens-filename mt-1 text-xs text-slate-400">
-                    {document.status}
-                    {document.sizeBytes !== undefined &&
-                      ` · ${document.sizeBytes >= 1024 * 1024 ? `${(document.sizeBytes / (1024 * 1024)).toFixed(1)} MiB` : `${Math.max(1, Math.ceil(document.sizeBytes / 1024))} KiB`}`}
+                    {statusText(document)}
+                    {Number.isFinite(document.size_bytes) &&
+                      ` · ${document.size_bytes >= 1024 * 1024 ? `${(document.size_bytes / (1024 * 1024)).toFixed(1)} MiB` : `${Math.max(1, Math.ceil(document.size_bytes / 1024))} KiB`}`}
                   </p>
+                  {isWorking(document) && (
+                    <div
+                      role="progressbar"
+                      aria-label={`Processing ${document.name}`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={document.progress}
+                      className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10"
+                    >
+                      <div className="h-full rounded-full bg-blue-500 transition-all" style={{ width: `${document.progress}%` }} />
+                    </div>
+                  )}
+                  {document.status === "failed" && document.error && (
+                    <p className="mt-1 text-xs leading-5 text-red-300">{document.error}</p>
+                  )}
                 </button>
               );
             })}
@@ -610,12 +675,14 @@ export default function Dashboard() {
                   setQuestion(event.target.value)
                 }
                 placeholder={
-                  selectedDocument
+                  selectedReady
                     ? "Ask about the selected document..."
-                    : "Upload and select a document first..."
+                    : selectedDocument
+                      ? "Waiting for this document to finish processing..."
+                      : "Upload and select a document first..."
                 }
                 disabled={
-                  !selectedDocument || isAsking
+                  !selectedReady || isAsking
                 }
                 className="max-h-40 min-h-11 flex-1 resize-none bg-transparent px-2 py-3 text-sm text-white outline-none placeholder:text-slate-400 disabled:cursor-not-allowed"
               />
@@ -634,7 +701,7 @@ export default function Dashboard() {
               <button
                 type="submit"
                 disabled={
-                  !selectedDocument ||
+                  !selectedReady ||
                   !question.trim() ||
                   isAsking
                 }

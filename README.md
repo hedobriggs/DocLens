@@ -15,16 +15,17 @@ citations. DocLens runs a Next.js frontend, a Python API and Qdrant using Docker
 - `docs/` — architecture, test instructions and the current cleanup review.
 
 The legal-workspace UI and reviewed complete-document answer path are included.
-Uploads remain limited to **32 MiB / 300 pages**, with additional extracted-text,
-chunk and processing-time bounds. Scanned PDFs require OCR, which is not provided.
+Uploads are limited to **100 MiB / 2,000 pages** by default and are processed in
+the background with a progress bar (Postgres queue, MinIO file storage, worker
+container). Scanned PDFs require OCR, which is not provided.
 Questions and retrieved text are sent to Google Gemini. Verify generated answers
 against your original documents; keep source PDFs outside the vector index.
 
 ## Start and stop
 
 In a clean checkout, copy `.env.example` to a private `.env` (mode 0600) without
-overwriting an existing file. Set your Gemini key, administrator email and password.
-Then:
+overwriting an existing file. Set your Gemini key, administrator email and password,
+and the database and file-storage passwords. Then:
 
 ```sh
 docker compose up -d --wait

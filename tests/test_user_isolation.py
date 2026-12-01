@@ -31,7 +31,10 @@ class UserIsolation(UploadLimits):
     def upload_as(self, user, text, name=SAME_NAME):
         response = self.api.post('/documents/process', headers=self.as_user(user),
                                  files={'file': (name, pdf(text), 'application/pdf')})
-        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertTrue(self.worker.run_once())
+        self.assertEqual(self.database.get_document(user, response.json()['id'])['status'], 'ready')
+        return response.json()['id']
 
     def seed(self):
         self.upload_as(USER_A, 'Alpha private clause for user A only.')
@@ -78,6 +81,19 @@ class UserIsolation(UploadLimits):
         self.assertEqual(self.storage.list_documents('synthetic-user-c'), [])
         self.assertEqual(self.ask_as('synthetic-user-c', 'What does the clause say?'), '')
 
+    def test_document_list_and_status_only_show_own_documents(self):
+        self.seed()
+        a_id = self.upload_as(USER_A, 'Alpha second file.', 'a-only.pdf')
+        listed = self.api.get('/documents', headers=self.as_user(USER_B)).json()['documents']
+        self.assertEqual([d['name'] for d in listed], [SAME_NAME])
+        self.assertEqual(self.api.get('/documents/' + a_id, headers=self.as_user(USER_B)).status_code, 404)
+        self.assertEqual(self.api.get('/documents/' + a_id, headers=self.as_user(USER_A)).status_code, 200)
+
+    def test_uploaded_files_are_stored_under_the_owners_prefix(self):
+        a_id = self.upload_as(USER_A, 'Alpha stored file.')
+        key = f'{USER_A}/{a_id}.pdf'
+        self.assertTrue(self.files.store().get(key).startswith(b'%PDF-'))
+
     def test_delete_only_removes_own_document(self):
         self.seed()
         self.storage.delete_document(SAME_NAME, owner=USER_B)
@@ -91,6 +107,7 @@ class UserIsolation(UploadLimits):
             with self.subTest(headers=headers):
                 r = self.api.post('/ask', headers=headers, json={'question': 'Anything?'})
                 self.assertEqual(r.status_code, 400)
+                self.assertEqual(self.api.get('/documents', headers=headers).status_code, 400)
                 r = self.api.post('/documents/process', headers=headers,
                                   files={'file': ('x.pdf', pdf('x'), 'application/pdf')})
                 self.assertEqual(r.status_code, 400)

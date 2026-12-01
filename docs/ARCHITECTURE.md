@@ -17,11 +17,23 @@ of the email as its ID; the planned sign-in provider will supply its own IDs.
 Sessions created before this change must sign in again.
 `tests/test_user_isolation.py` checks that user A cannot see user B's data.
 
-PDF parsing and embedding run through the existing bounded processing worker,
-not on the API event loop. Limits remain 32 MiB, 300 pages, one million extracted
-characters total, 100,000 per page and 1,500 passages. Backend processing is bounded
-to 90 seconds; gateway/browser deadlines are 120/135 seconds. Cancellation is
-cooperative. This is not a durable background job system.
+Uploads are processed in the background. The API checks the upload (signed-in
+user, PDF header, size), stores the file in MinIO under `<user id>/<document id>.pdf`,
+adds a row to the Postgres `documents` table and answers `202` straight away.
+A separate worker container (`worker.py`) claims queued rows one at a time
+(`SELECT ... FOR UPDATE SKIP LOCKED`, so more workers can be added), reads the
+pages, embeds and indexes them, and writes its stage and percentage back to the
+row. The dashboard lists the user's documents from `GET /documents` and refreshes
+every two seconds while any are processing, showing a progress bar. If a worker
+dies mid-job the row is retried after 45 minutes, up to three attempts.
+
+Default limits are 100 MiB, 2,000 pages, 10 million extracted characters (100,000
+per page), 15,000 passages and 30 minutes of processing per document. They are set
+by `DOCLENS_MAX_UPLOAD_MB`, `DOCLENS_MAX_PAGES`, `DOCLENS_MAX_TEXT_CHARACTERS`,
+`DOCLENS_MAX_CHUNKS` and `DOCLENS_PROCESSING_SECONDS` (the frontend shows 100 MiB and
+2,000 pages; change both together). The file transfer itself is bounded to 300
+seconds in the backend, 330 in the gateway and 360 in the browser. A failed job
+keeps any earlier indexed version of that document and shows the reason in the list.
 
 Replacement stages a complete new revision and then changes a publication pointer.
 Existing points are retained, including after failed or uncertain publication.

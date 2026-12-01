@@ -79,7 +79,7 @@ settings to force startup or attach their original volumes to a new project.
 Backend remains two CPUs / 1,536 MiB; frontend 512 MiB. Setup has a temporary
 one-CPU / 128 MiB ceiling. Qdrant, Docker, builds and the host need additional
 capacity. The earlier 4-vCPU/16-GB/30-GB planning estimates are not measured limits.
-Limits stay 32 MiB / 300 pages with existing text/chunk/processing budgets.
+Limits are 100 MiB / 2,000 pages by default; see the architecture notes for the background worker.
 
 Only the frontend binds loopback, normally port 3000; backend and Qdrant ports are
 private. A public cloud deployment requires separately configured and tested

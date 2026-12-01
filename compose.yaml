@@ -2,6 +2,16 @@
 # The old Mac project/volumes are never mounted. Existing manual installs retain
 # their saved launcher/configuration; automatic setup refuses an unowned index.
 name: ${COMPOSE_PROJECT_NAME:-doclens-app}
+# Where uploads are queued (Postgres) and stored (MinIO). On the home server these
+# point at the shared platform services instead of the containers below.
+x-storage-env: &storage-env
+  DATABASE_URL: postgresql+psycopg://doclens:${DOCLENS_DB_PASSWORD:?Set DOCLENS_DB_PASSWORD in .env}@postgres:5432/doclens
+  S3_ENDPOINT_URL: http://minio:9000
+  S3_BUCKET: doclens-documents
+  S3_ACCESS_KEY_ID: doclens
+  S3_SECRET_ACCESS_KEY: ${DOCLENS_STORAGE_PASSWORD:?Set DOCLENS_STORAGE_PASSWORD in .env}
+  NO_PROXY: qdrant,backend,postgres,minio,localhost,127.0.0.1
+  no_proxy: qdrant,backend,postgres,minio,localhost,127.0.0.1
 x-frontend-build: &frontend-build
   context: ./frontend
   dockerfile: ../deploy/portable/Dockerfile.frontend
@@ -28,16 +38,66 @@ services:
     extends: {file: deploy/portable/compose.yaml, service: qdrant}
     depends_on:
       setup: {condition: service_completed_successfully}
+  postgres:
+    image: postgres:17.6-alpine
+    environment:
+      POSTGRES_DB: doclens
+      POSTGRES_USER: doclens
+      POSTGRES_PASSWORD: ${DOCLENS_DB_PASSWORD:?Set DOCLENS_DB_PASSWORD in .env}
+    volumes:
+      - database:/var/lib/postgresql/data
+    networks: [data]
+    mem_limit: 256m
+    memswap_limit: 256m
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, pg_isready, -U, doclens, -d, doclens]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: [server, /data]
+    environment:
+      MINIO_ROOT_USER: doclens
+      MINIO_ROOT_PASSWORD: ${DOCLENS_STORAGE_PASSWORD:?Set DOCLENS_STORAGE_PASSWORD in .env}
+    volumes:
+      - files:/data
+    networks: [data]
+    mem_limit: 512m
+    memswap_limit: 512m
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, mc, ready, local]
+      interval: 5s
+      timeout: 3s
+      retries: 12
   backend:
     extends: {file: deploy/portable/compose.yaml, service: backend}
     image: ${BACKEND_IMAGE:-doclens-portable-backend:compose-auto}
     pull_policy: build
     env_file: !reset []
+    environment: *storage-env
     entrypoint: [python, /app/backend_start.py]
     volumes:
       - app_config:/config:ro
     depends_on:
       setup: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+      minio: {condition: service_healthy}
+  # Processes queued uploads in the background (reading, embedding, indexing).
+  worker:
+    extends: {file: deploy/portable/compose.yaml, service: backend}
+    image: ${BACKEND_IMAGE:-doclens-portable-backend:compose-auto}
+    pull_policy: never
+    build: !reset null
+    env_file: !reset []
+    environment: *storage-env
+    entrypoint: [python, /app/backend_start.py, worker]
+    networks: !override [data]
+    healthcheck: {disable: true}
+    depends_on: !override
+      backend: {condition: service_healthy}
   frontend:
     extends: {file: deploy/portable/compose.yaml, service: frontend}
     image: ${FRONTEND_IMAGE:-doclens-portable-frontend:compose-auto}
@@ -52,6 +112,8 @@ services:
 secrets:
   initial_config: {file: .env}
 volumes:
+  database: {}
+  files: {}
   index: {}
   snapshots: {}
   app_config: {}
