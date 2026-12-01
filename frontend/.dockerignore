@@ -2,6 +2,8 @@
 **
 !app/
 !app/api/
+!app/api/account/
+!app/api/account/route.ts
 !app/api/ask/
 !app/api/ask/route.ts
 !app/api/auth/
@@ -12,6 +14,8 @@
 !app/api/documents/
 !app/api/documents/process/
 !app/api/documents/route.ts
+!app/api/documents/\[id\]/
+!app/api/documents/\[id\]/route.ts
 !app/api/documents/process/route.ts
 !app/dashboard/
 !app/dashboard/layout.tsx
@@ -20,6 +24,8 @@
 !app/globals.css
 !app/layout.tsx
 !app/page.tsx
+!app/privacy/
+!app/privacy/page.tsx
 !bootstrap.cjs
 !eslint.config.mjs
 !lib/

@@ -9,7 +9,7 @@ import os
 from uuid import uuid4
 
 from sqlalchemy import (Column, DateTime, Integer, MetaData, String, Table, Text,
-                        UniqueConstraint, create_engine, select, update, and_, or_)
+                        UniqueConstraint, create_engine, delete, select, update, and_, or_)
 
 metadata = MetaData()
 
@@ -30,12 +30,28 @@ documents = Table(
     Column('attempts', Integer, nullable=False, default=0),
     Column('created_at', DateTime(timezone=True), nullable=False),
     Column('updated_at', DateTime(timezone=True), nullable=False),
+    # Asking about a document (or re-uploading it) counts as using it.
     Column('last_used_at', DateTime(timezone=True), nullable=False),
+    Column('warning_sent_at', DateTime(timezone=True)),
     UniqueConstraint('owner_id', 'name', name='uq_documents_owner_name'),
 )
 
+# Contact email for data notices (e.g. the 30-day auto-delete warning).
+users = Table(
+    'users', metadata,
+    Column('id', String(128), primary_key=True),
+    Column('email', String(320)),
+    Column('created_at', DateTime(timezone=True), nullable=False),
+    Column('last_seen_at', DateTime(timezone=True), nullable=False),
+)
+
+RETENTION_DAYS = int(os.getenv('DOCLENS_RETENTION_DAYS', '30'))
+WARNING_DAYS = int(os.getenv('DOCLENS_RETENTION_WARNING_DAYS', '7'))
+
 PUBLIC_FIELDS = ('id', 'name', 'status', 'stage', 'progress', 'error', 'size_bytes',
                  'page_count', 'chunk_count', 'created_at', 'last_used_at')
+# Internal fields the cleanup and delete paths need.
+FULL_FIELDS = PUBLIC_FIELDS + ('owner_id', 'object_key', 'warning_sent_at')
 
 _engine = None
 
@@ -64,6 +80,8 @@ def _public(row):
     if row is None:
         return None
     data = {key: row._mapping[key] for key in PUBLIC_FIELDS}
+    last_used = _aware(row._mapping['last_used_at'])
+    data['expires_at'] = (last_used + timedelta(days=RETENTION_DAYS)).isoformat()
     for key in ('created_at', 'last_used_at'):
         if data[key] is not None:
             # SQLite drops the zone; values are always UTC.
@@ -91,7 +109,7 @@ def begin_upload(owner, name, size_bytes, busy_upload_after=timedelta(minutes=10
             db.execute(update(documents).where(documents.c.id == document_id).values(
                 status='uploading', stage='uploading', progress=0, error=None,
                 size_bytes=size_bytes, page_count=None, chunk_count=None, attempts=0,
-                updated_at=stamp, last_used_at=stamp))
+                updated_at=stamp, last_used_at=stamp, warning_sent_at=None))
             object_key = existing.object_key
         else:
             document_id = str(uuid4())
@@ -175,3 +193,80 @@ def mark_failed(document_id, message):
     with engine().begin() as db:
         db.execute(update(documents).where(documents.c.id == document_id).values(
             status='failed', stage='failed', error=message[:500], updated_at=now()))
+
+
+# --------------------------------------------------
+# Data controls: users, usage, deletion and the 30-day clean-up
+# --------------------------------------------------
+
+def remember_user(owner, email=None):
+    """Record that a user was seen, and their contact email when known."""
+    stamp = now()
+    with engine().begin() as db:
+        found = db.execute(select(users.c.id).where(users.c.id == owner)).first()
+        values = {'last_seen_at': stamp}
+        if email:
+            values['email'] = email
+        if found:
+            db.execute(update(users).where(users.c.id == owner).values(**values))
+        else:
+            db.execute(users.insert().values(id=owner, created_at=stamp, **{'email': email, **values}))
+
+
+def user_email(owner):
+    with engine().connect() as db:
+        row = db.execute(select(users.c.email).where(users.c.id == owner)).first()
+    return row.email if row else None
+
+
+def mark_used(owner, name=None):
+    """Reset the auto-delete clock for one document, or all of a user's documents."""
+    query = update(documents).where(documents.c.owner_id == owner)
+    if name is not None:
+        query = query.where(documents.c.name == name)
+    with engine().begin() as db:
+        db.execute(query.values(last_used_at=now(), warning_sent_at=None))
+
+
+def document_record(owner, document_id):
+    """Full row (including storage key) for one of the user's documents."""
+    with engine().connect() as db:
+        row = db.execute(select(documents).where(
+            documents.c.owner_id == owner, documents.c.id == document_id)).first()
+    return {key: row._mapping[key] for key in FULL_FIELDS} if row else None
+
+
+def owner_records(owner):
+    with engine().connect() as db:
+        rows = db.execute(select(documents).where(documents.c.owner_id == owner)).all()
+    return [{key: row._mapping[key] for key in FULL_FIELDS} for row in rows]
+
+
+def delete_document_row(owner, document_id):
+    with engine().begin() as db:
+        db.execute(delete(documents).where(
+            documents.c.owner_id == owner, documents.c.id == document_id))
+
+
+def delete_owner(owner):
+    with engine().begin() as db:
+        db.execute(delete(documents).where(documents.c.owner_id == owner))
+        db.execute(delete(users).where(users.c.id == owner))
+
+
+def unused_since(cutoff, *, unwarned_only=False):
+    """Finished documents (ready or failed) not used since `cutoff`."""
+    query = select(documents).where(documents.c.status.in_(('ready', 'failed')),
+                                    documents.c.last_used_at < cutoff)
+    if unwarned_only:
+        query = query.where(documents.c.warning_sent_at.is_(None))
+    with engine().connect() as db:
+        rows = db.execute(query.order_by(documents.c.owner_id, documents.c.name)).all()
+    return [{key: row._mapping[key] for key in FULL_FIELDS} for row in rows]
+
+
+def mark_warned(document_ids):
+    if not document_ids:
+        return
+    with engine().begin() as db:
+        db.execute(update(documents).where(documents.c.id.in_(document_ids)).values(warning_sent_at=now()))

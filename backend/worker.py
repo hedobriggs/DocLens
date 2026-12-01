@@ -3,6 +3,7 @@
 Run with `python worker.py`. It polls the documents table, so no message queue
 is needed. Several workers can run side by side: each claims a different job.
 If a worker dies mid-job, the job is picked up again after a while (up to 3 tries).
+Once an hour it also runs the 30-day auto-delete (see data_controls.py).
 """
 import logging
 import os
@@ -11,6 +12,7 @@ import time
 
 from prometheus_client import Counter, Gauge, start_http_server
 
+import data_controls
 import database
 from object_store import store
 from upload_processing import Budget, ProcessingError, process
@@ -19,6 +21,7 @@ logger = logging.getLogger('doclens.worker')
 JOBS = Counter('doclens_worker_jobs_total', 'Documents processed by the worker', ['outcome'])
 BUSY = Gauge('doclens_worker_busy', '1 while the worker is processing a document')
 POLL_SECONDS = float(os.getenv('DOCLENS_WORKER_POLL_SECONDS', '2'))
+RETENTION_EVERY_SECONDS = 3600
 _stopping = False
 
 
@@ -65,8 +68,12 @@ def main():
     signal.signal(signal.SIGINT, stop)
     start_http_server(int(os.getenv('DOCLENS_WORKER_METRICS_PORT', '9100')))
     logger.info('Worker started')
+    next_retention = 0.0
     while not _stopping:
         try:
+            if time.monotonic() >= next_retention:
+                next_retention = time.monotonic() + RETENTION_EVERY_SECONDS
+                data_controls.run_retention()
             if not run_once():
                 time.sleep(POLL_SECONDS)
         except Exception as error:  # database briefly unavailable, etc.

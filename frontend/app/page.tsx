@@ -3,6 +3,7 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 
 export default function Home() {
   const router = useRouter();
@@ -201,7 +202,8 @@ export default function Home() {
             </form>
 
             <p className="mt-8 text-center text-sm text-slate-500">
-              Secure access to your document workspace.
+              Secure access to your document workspace.{" "}
+              <Link href="/privacy" className="underline underline-offset-2">Privacy and your data</Link>
             </p>
           </div>
         </section>

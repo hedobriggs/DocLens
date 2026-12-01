@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import ReactMarkdown from "react-markdown";
+import Link from "next/link";
 
 type DocumentStatus = "uploading" | "queued" | "processing" | "ready" | "failed";
 
@@ -21,6 +22,7 @@ type Document = {
   progress: number;
   error: string | null;
   size_bytes: number;
+  expires_at?: string;
 };
 
 // Keep in step with DOCLENS_MAX_UPLOAD_MB / DOCLENS_MAX_PAGES on the backend.
@@ -37,6 +39,13 @@ function isDocument(value: unknown): value is Document {
   const item = value as Record<string, unknown>;
   return typeof item.id === "string" && typeof item.name === "string" &&
     typeof item.status === "string" && Number.isInteger(item.progress);
+}
+
+function deleteDate(document: Document) {
+  if (!document.expires_at) return null;
+  const date = new Date(document.expires_at);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 }
 
 function statusText(document: Document) {
@@ -72,6 +81,14 @@ export default function Dashboard() {
 
   const [documents, setDocuments] = useState<Document[]>([]);
   const [listError, setListError] = useState("");
+  const [retention, setRetention] = useState({ days: 30, warningDays: 7 });
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState("");
+  const [accountPanelOpen, setAccountPanelOpen] = useState(false);
+  const [accountConfirmText, setAccountConfirmText] = useState("");
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [accountError, setAccountError] = useState("");
   const [selectedDocument, setSelectedDocument] =
     useState<string | null>(null);
 
@@ -96,6 +113,9 @@ export default function Dashboard() {
         if (!response.ok || !Array.isArray(data?.documents)) throw new Error();
         if (!cancelled) {
           setDocuments(data.documents.filter(isDocument));
+          if (Number.isInteger(data.retention_days) && Number.isInteger(data.warning_days)) {
+            setRetention({ days: data.retention_days, warningDays: data.warning_days });
+          }
           setListError("");
         }
       } catch {
@@ -107,6 +127,46 @@ export default function Dashboard() {
     const timer = setInterval(load, POLL_MS);
     return () => { cancelled = true; clearInterval(timer); };
   }, [anyWorking]);
+
+  // Delete one document everywhere (file, search index, list). Cannot be undone.
+  async function deleteDocument(document: Document) {
+    setDeletingId(document.id);
+    setDeleteError("");
+    try {
+      const response = await fetch(`/api/documents/${encodeURIComponent(document.id)}`, { method: "DELETE" });
+      if (response.status !== 204) {
+        let detail = "The document could not be deleted. Try again.";
+        try { detail = (await response.json()).detail || detail; } catch {}
+        throw new Error(detail);
+      }
+      setDocuments((current) => current.filter((item) => item.id !== document.id));
+      if (selectedDocument === document.name) setSelectedDocument(null);
+      setUploadNotice(`${document.name} was deleted.`);
+      setConfirmDeleteId(null);
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : "The document could not be deleted. Try again.");
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  // Delete every document and record for this user, then sign out.
+  async function deleteAccount() {
+    setIsDeletingAccount(true);
+    setAccountError("");
+    try {
+      const response = await fetch("/api/account", { method: "DELETE" });
+      if (response.status !== 204) {
+        let detail = "Your data could not be deleted. Try again.";
+        try { detail = (await response.json()).detail || detail; } catch {}
+        throw new Error(detail);
+      }
+      window.location.replace("/");
+    } catch (error) {
+      setAccountError(error instanceof Error ? error.message : "Your data could not be deleted. Try again.");
+      setIsDeletingAccount(false);
+    }
+  }
 
   const selected = documents.find((document) => document.name === selectedDocument);
   const selectedReady = selected?.status === "ready";
@@ -415,6 +475,13 @@ export default function Dashboard() {
           </div>
 
           <p className="mb-2 text-xs leading-5 text-slate-400">Only you can see your documents. Select a ready one to set the chat’s search scope.</p>
+          <p className="mb-2 text-xs leading-5 text-slate-400">
+            Signing out keeps your documents. Documents unused for {retention.days} days are deleted
+            automatically; we email you {retention.warningDays} days before.
+          </p>
+          {deleteError && (
+            <p role="alert" className="mb-2 text-xs leading-5 text-red-300">{deleteError}</p>
+          )}
           {listError && (
             <p role="alert" className="mb-2 text-xs leading-5 text-red-300">{listError}</p>
           )}
@@ -429,9 +496,11 @@ export default function Dashboard() {
               const isSelected =
                 selectedDocument === document.name;
 
+              const deletesOn = deleteDate(document);
+              const confirming = confirmDeleteId === document.id;
               return (
+                <div key={document.id} className="space-y-1">
                 <button
-                  key={document.id}
                   type="button"
                   aria-pressed={isSelected}
                   title={document.name}
@@ -469,8 +538,93 @@ export default function Dashboard() {
                     <p className="mt-1 text-xs leading-5 text-red-300">{document.error}</p>
                   )}
                 </button>
+                {!isWorking(document) && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 text-xs leading-5 text-slate-400">
+                    {deletesOn && <span>Deletes {deletesOn} if unused</span>}
+                    {!confirming ? (
+                      <button
+                        type="button"
+                        onClick={() => { setConfirmDeleteId(document.id); setDeleteError(""); }}
+                        aria-label={`Delete ${document.name}`}
+                        className="ml-auto rounded px-1 text-slate-300 underline underline-offset-2 hover:text-white"
+                      >
+                        Delete
+                      </button>
+                    ) : (
+                      <span className="flex w-full flex-wrap items-center gap-2 pt-1">
+                        <span className="text-slate-300">Delete permanently?</span>
+                        <button
+                          type="button"
+                          disabled={deletingId === document.id}
+                          onClick={() => deleteDocument(document)}
+                          className="rounded border border-red-300 px-2 py-0.5 font-medium text-red-200 hover:bg-red-900/40 disabled:opacity-60"
+                        >
+                          {deletingId === document.id ? "Deleting..." : "Yes, delete"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="rounded border border-slate-500 px-2 py-0.5 text-slate-200 hover:bg-slate-800"
+                        >
+                          Cancel
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                )}
+                </div>
               );
             })}
+          </div>
+
+          <div className="mt-auto space-y-2 border-t border-white/10 pt-4 text-xs leading-5 text-slate-400">
+            <Link href="/privacy" className="block text-slate-300 underline underline-offset-2 hover:text-white">
+              Privacy and your data
+            </Link>
+            {!accountPanelOpen ? (
+              <button
+                type="button"
+                onClick={() => { setAccountPanelOpen(true); setAccountError(""); }}
+                className="text-left text-slate-300 underline underline-offset-2 hover:text-white"
+              >
+                Delete my account and data
+              </button>
+            ) : (
+              <div className="space-y-2 rounded-lg border border-red-300/40 p-3">
+                <p className="text-slate-300">
+                  This permanently deletes all your documents, files and records, then signs you
+                  out. It cannot be undone.
+                </p>
+                <label className="block text-slate-300" htmlFor="confirm-account-delete">
+                  Type DELETE to confirm
+                </label>
+                <input
+                  id="confirm-account-delete"
+                  value={accountConfirmText}
+                  onChange={(event) => setAccountConfirmText(event.target.value)}
+                  autoComplete="off"
+                  className="w-full rounded border border-slate-500 bg-slate-900 px-2 py-1 text-sm text-white"
+                />
+                {accountError && <p role="alert" className="text-red-300">{accountError}</p>}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={accountConfirmText !== "DELETE" || isDeletingAccount}
+                    onClick={deleteAccount}
+                    className="rounded border border-red-300 px-2 py-1 font-medium text-red-200 hover:bg-red-900/40 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {isDeletingAccount ? "Deleting..." : "Delete everything"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setAccountPanelOpen(false); setAccountConfirmText(""); }}
+                    className="rounded border border-slate-500 px-2 py-1 text-slate-200 hover:bg-slate-800"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </aside>
 

@@ -53,12 +53,15 @@ export function userIdForEmail(email: string): string {
 
 const USER_ID = /^[A-Za-z0-9._:@-]{1,128}$/;
 
-export async function createSession(userId: string): Promise<string> {
+// Contact email for data notices (e.g. the auto-delete warning), sent to the backend.
+export const USER_EMAIL_HEADER = "X-DocLens-User-Email";
+
+export async function createSession(userId: string, email?: string): Promise<string> {
   if (!USER_ID.test(userId)) {
     throw new Error("Invalid user ID.");
   }
 
-  return new SignJWT({ role: "admin" })
+  return new SignJWT({ role: "admin", ...(email ? { email } : {}) })
     .setSubject(userId)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuer("doclens")
@@ -66,6 +69,27 @@ export async function createSession(userId: string): Promise<string> {
     .setIssuedAt()
     .setExpirationTime(`${SESSION_DURATION}s`)
     .sign(getSessionKey());
+}
+
+// The signed-in user's ID and email (when known), or null.
+export async function sessionUser(
+  token: string | undefined
+): Promise<{ id: string; email: string | null } | null> {
+  if (!token) return null;
+  try {
+    const { payload } = await jwtVerify(token, getSessionKey(), {
+      issuer: "doclens",
+      audience: "doclens-frontend",
+      algorithms: ["HS256"],
+    });
+    const id = payload.sub;
+    if (payload.role !== "admin" || typeof id !== "string" || !USER_ID.test(id)) return null;
+    const email = typeof payload.email === "string" && /^[^\s@]+@[^\s@]+$/.test(payload.email) &&
+      /^[\x21-\x7e]+$/.test(payload.email) ? payload.email : null; // headers must be plain ASCII
+    return { id, email };
+  } catch {
+    return null;
+  }
 }
 
 // Returns the signed-in user's ID, or null when the session is missing or invalid.

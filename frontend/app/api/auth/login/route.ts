@@ -51,7 +51,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const token = await createSession(userIdForEmail(body.email));
+    const token = await createSession(userIdForEmail(body.email), body.email.trim().toLowerCase());
 
     const response = NextResponse.json({
       success: true,

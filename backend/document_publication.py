@@ -1,4 +1,4 @@
-"""Publish complete vector revisions per user; never delete previous document points.
+"""Publish complete vector revisions per user; publication never deletes previous points.
 
 Every point and every publication pointer carries the owner's user ID. Reads
 only see points whose owner matches *and* whose revision is that owner's
@@ -8,7 +8,7 @@ Points written before ownership existed have no owner and are never visible.
 import json
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from qdrant_client.models import (Distance, VectorParams, PointStruct, Filter, FieldCondition,
-                                  MatchValue, MatchAny, PayloadSchemaType)
+                                  MatchValue, MatchAny, PayloadSchemaType, FilterSelector)
 
 from ownership import OWNER_KEY, valid_user_id
 
@@ -101,3 +101,19 @@ def replace(client, collection, name, chunks, vectors, check=lambda: None, stage
     # newer publication or delete any previous/staged points to compensate.
     client.upsert(CATALOG, points=[PointStruct(id=pointer_id(owner, name), vector=[0.0],
         payload={OWNER_KEY: owner, 'document_name': name, 'revision': revision})], wait=True)
+
+
+def remove(client, collection, owner, name=None):
+    """Delete a user's document (every revision and its pointer), or all their documents.
+
+    This is the only place points are deleted: it is used when a user deletes a
+    document or their account, and by the 30-day clean-up.
+    """
+    conditions = [owner_condition(owner)]
+    if name is not None:
+        conditions.append(FieldCondition(key='document_name', match=MatchValue(value=name)))
+    selector = FilterSelector(filter=Filter(must=conditions))
+    if client.collection_exists(collection):
+        client.delete(collection, points_selector=selector, wait=True)
+    if client.collection_exists(CATALOG):
+        client.delete(CATALOG, points_selector=selector, wait=True)

@@ -35,6 +35,21 @@ by `DOCLENS_MAX_UPLOAD_MB`, `DOCLENS_MAX_PAGES`, `DOCLENS_MAX_TEXT_CHARACTERS`,
 seconds in the backend, 270 in the gateway and 290 in the browser. A failed job
 keeps any earlier indexed version of that document and shows the reason in the list.
 
+Users control their data (see the in-app page at `/privacy`):
+
+- **Signing out** keeps everything.
+- **Delete a document** (`DELETE /documents/{id}`) removes every revision of it from
+  Qdrant, its file from MinIO and its row from Postgres. The row goes last, so a
+  part-way failure leaves the document listed and the delete can simply be retried.
+- **Delete my account** (`DELETE /account`) does the same for all of the user's
+  documents and removes their `users` row, then signs them out.
+- **Auto-delete:** asking about a document (or re-uploading it) sets its
+  `last_used_at`. Once an hour the worker emails a warning for documents unused
+  for 23 days and deletes those unused for 30 days (`DOCLENS_RETENTION_DAYS`,
+  `DOCLENS_RETENTION_WARNING_DAYS`). Email needs the optional `SMTP_*` settings;
+  without them deletion still happens on schedule and the list shows each
+  document's delete date. Deletes refuse while a document is still processing.
+
 Replacement stages a complete new revision and then changes a publication pointer.
 Existing points are retained, including after failed or uncertain publication.
 Retrieval captures one visibility snapshot, so concurrent replacements do not mix

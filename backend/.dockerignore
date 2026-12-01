@@ -2,11 +2,13 @@
 **
 !backend_start.py
 !chunking.py
+!data_controls.py
 !database.py
 !document_coverage.py
 !document_publication.py
 !embeddings.py
 !generation.py
+!mailer.py
 !main.py
 !object_store.py
 !ownership.py
