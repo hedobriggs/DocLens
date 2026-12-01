@@ -5,6 +5,18 @@ requests to the private Python backend. Qdrant stores document chunks, embedding
 and publication pointers. Docker Compose exposes only the frontend on loopback;
 an optional Caddy proxy supplies HTTPS. Backend and database ports stay private.
 
+Every document belongs to one user. The frontend puts the signed-in user's
+stable ID in the session (`sub`) and forwards it to the backend in the
+`X-DocLens-User` header, next to the internal key. The backend stores that ID as
+`owner_id` on every vector point and publication pointer, and every search,
+listing and complete-document read filters by it, so users only ever see their
+own documents. Two users can upload files with the same name without affecting
+each other. Points indexed before ownership existed have no owner and are never
+shown to anyone. The built-in email/password account uses `local:` plus a hash
+of the email as its ID; the planned sign-in provider will supply its own IDs.
+Sessions created before this change must sign in again.
+`tests/test_user_isolation.py` checks that user A cannot see user B's data.
+
 PDF parsing and embedding run through the existing bounded processing worker,
 not on the API event loop. Limits remain 32 MiB, 300 pages, one million extracted
 characters total, 100,000 per page and 1,500 passages. Backend processing is bounded

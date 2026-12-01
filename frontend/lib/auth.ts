@@ -1,6 +1,7 @@
 
 import "server-only";
 
+import { createHash } from "node:crypto";
 import { compare } from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
 
@@ -37,8 +38,28 @@ export async function verifyCredentials(
   return emailMatches && passwordMatches;
 }
 
-export async function createSession(): Promise<string> {
+// Header the backend uses to scope every document, vector and query to one user.
+export const USER_HEADER = "X-DocLens-User";
+
+// Stable, opaque user ID for the built-in email/password account. It never
+// contains the email itself. A future sign-in provider supplies its own ID.
+export function userIdForEmail(email: string): string {
+  const digest = createHash("sha256")
+    .update(email.trim().toLowerCase())
+    .digest("hex")
+    .slice(0, 32);
+  return `local:${digest}`;
+}
+
+const USER_ID = /^[A-Za-z0-9._:@-]{1,128}$/;
+
+export async function createSession(userId: string): Promise<string> {
+  if (!USER_ID.test(userId)) {
+    throw new Error("Invalid user ID.");
+  }
+
   return new SignJWT({ role: "admin" })
+    .setSubject(userId)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuer("doclens")
     .setAudience("doclens-frontend")
@@ -47,10 +68,12 @@ export async function createSession(): Promise<string> {
     .sign(getSessionKey());
 }
 
+// Returns the signed-in user's ID, or null when the session is missing or invalid.
+// Sessions created before per-user data (no subject) must sign in again.
 export async function verifySession(
   token: string | undefined
-): Promise<boolean> {
-  if (!token) return false;
+): Promise<string | null> {
+  if (!token) return null;
 
   try {
     const { payload } = await jwtVerify(token, getSessionKey(), {
@@ -59,9 +82,11 @@ export async function verifySession(
       algorithms: ["HS256"],
     });
 
-    return payload.role === "admin";
+    if (payload.role !== "admin") return null;
+    const userId = payload.sub;
+    return typeof userId === "string" && USER_ID.test(userId) ? userId : null;
   } catch {
-    return false;
+    return null;
   }
 }
 

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { request as httpRequest } from "node:http";
 import { once } from "node:events";
-import { SESSION_COOKIE, verifySession } from "../../../../lib/auth";
+import { SESSION_COOKIE, USER_HEADER, verifySession } from "../../../../lib/auth";
 export const runtime = "nodejs";
 const MAX_BODY = 32 * 1024 * 1024 + 65536;
 const DEADLINE_MS = 120000;
@@ -10,7 +10,8 @@ class UploadFailure extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 export async function POST(request: NextRequest) {
-  if (!await verifySession((await cookies()).get(SESSION_COOKIE)?.value)) {
+  const userId = await verifySession((await cookies()).get(SESSION_COOKIE)?.value);
+  if (!userId) {
     return NextResponse.json({ detail: "Please sign in again." }, { status: 401 });
   }
   const secret = process.env.DOCLENS_SESSION_SECRET;
@@ -34,7 +35,7 @@ export async function POST(request: NextRequest) {
         if (error) { upstream.destroy(); reject(error); }
         else if (value) { upstream.destroy(); resolve(value); }
       };
-      const headers: Record<string, string> = { "Content-Type": contentType, "X-DocLens-Internal-Key": secret };
+      const headers: Record<string, string> = { "Content-Type": contentType, "X-DocLens-Internal-Key": secret, [USER_HEADER]: userId };
       if (length !== null) headers["Content-Length"] = length;
       const upstream = httpRequest("http://backend:8000/documents/process", { method: "POST", headers }, response => {
         const chunks: Buffer[] = [];

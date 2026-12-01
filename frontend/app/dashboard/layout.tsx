@@ -14,9 +14,9 @@ export default async function DashboardLayout({
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE)?.value;
 
-  const authenticated = await verifySession(token);
+  const userId = await verifySession(token);
 
-  if (!authenticated) {
+  if (!userId) {
     redirect("/");
   }
 

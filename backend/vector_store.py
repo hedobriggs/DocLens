@@ -4,7 +4,7 @@ import re
 import time
 from typing import Optional
 from uuid import uuid4
-from document_publication import visible_filter, replace as publish_replacement
+from document_publication import visible_filter, owner_condition, replace as publish_replacement
 
 from rank_bm25 import BM25Okapi
 from sentence_transformers import CrossEncoder
@@ -77,8 +77,8 @@ def create_collection():
         )
 
 
-def delete_document(document_name: str):
-    """Delete all indexed chunks belonging to a document."""
+def delete_document(document_name: str, *, owner: str):
+    """Delete every indexed chunk of one document belonging to one user."""
 
     if not client.collection_exists(COLLECTION_NAME):
         return
@@ -88,39 +88,26 @@ def delete_document(document_name: str):
         points_selector=FilterSelector(
             filter=Filter(
                 must=[
+                    owner_condition(owner),
                     FieldCondition(
                         key="document_name",
                         match=MatchValue(value=document_name),
-                    )
+                    ),
                 ]
             )
         ),
         wait=True,
     )
 
-    logger.info(
-        "Document deleted from Qdrant | document=%s",
-        document_name,
-    )
+    logger.info("Document deleted from Qdrant")
 
 
 # --------------------------------------------------
 # Document storage
 # --------------------------------------------------
 
-def replace_document(name, chunks, embeddings, check=lambda: None, stage=lambda name: None):
-    return publish_replacement(client, COLLECTION_NAME, name, chunks, embeddings, check, stage)
-
-
-def store_chunks(chunks, embeddings):
-    if len(chunks) != len(embeddings):
-        raise ValueError('Chunks and embeddings must have the same length')
-    groups = {}
-    for chunk, vector in zip(chunks, embeddings):
-        group = groups.setdefault(chunk['metadata']['document_name'], ([], []))
-        group[0].append(chunk); group[1].append(vector)
-    for name, (parts, vectors) in groups.items():
-        replace_document(name, parts, vectors)
+def replace_document(name, chunks, embeddings, check=lambda: None, stage=lambda name: None, *, owner):
+    return publish_replacement(client, COLLECTION_NAME, name, chunks, embeddings, check, stage, owner=owner)
 
 
 # --------------------------------------------------
@@ -132,6 +119,7 @@ def search_chunks(
     limit: int = 3,
     document_name: Optional[str] = None,
     *,
+    owner: Optional[str] = None,
     _visibility_filter: Optional[Filter] = None,
 ):
     """Search for semantically similar document chunks."""
@@ -140,7 +128,7 @@ def search_chunks(
         return []
 
     query_filter = (_visibility_filter if _visibility_filter is not None
-                    else visible_filter(client, document_name))
+                    else visible_filter(client, owner, document_name))
 
     response = client.query_points(
         collection_name=COLLECTION_NAME,
@@ -162,6 +150,7 @@ def search_chunks_bm25(
     limit: int = 3,
     document_name: Optional[str] = None,
     *,
+    owner: Optional[str] = None,
     _visibility_filter: Optional[Filter] = None,
 ):
     """Search document chunks using BM25 keyword matching."""
@@ -170,7 +159,7 @@ def search_chunks_bm25(
         return []
 
     query_filter = (_visibility_filter if _visibility_filter is not None
-                    else visible_filter(client, document_name))
+                    else visible_filter(client, owner, document_name))
 
     all_points = []
     offset = None
@@ -241,6 +230,8 @@ def hybrid_search(
     query_embedding,
     limit: int = 3,
     document_name: Optional[str] = None,
+    *,
+    owner: str,
 ):
     """
     Combine dense vector search and BM25 keyword search
@@ -252,7 +243,7 @@ def hybrid_search(
     # Capture publication pointers once for the whole retrieval. Old revision
     # points remain retained, so a concurrent replacement cannot mix revisions
     # between dense search and BM25 (including its paginated scroll).
-    query_filter = visible_filter(client, document_name)
+    query_filter = visible_filter(client, owner, document_name)
 
     dense_results = search_chunks(
         query_embedding=query_embedding,
@@ -327,14 +318,14 @@ def hybrid_search(
 # Persistent document listing
 # --------------------------------------------------
 
-def list_documents():
-    """List indexed documents stored in Qdrant."""
+def list_documents(owner: str):
+    """List one user's indexed documents stored in Qdrant."""
 
     if not client.collection_exists(COLLECTION_NAME):
         return []
 
     documents = {}
-    query_filter = visible_filter(client)
+    query_filter = visible_filter(client, owner)
     offset = None
 
     while True:
@@ -373,10 +364,10 @@ def list_documents():
 
 
 
-def complete_document_context(document_name):
+def complete_document_context(document_name, *, owner):
     """Capture visibility once; retained revisions keep paginated reads consistent."""
     from document_coverage import gather_document, CoverageUnavailable
     if not document_name:
         raise CoverageUnavailable('Select one document for a comprehensive question.')
-    snapshot = visible_filter(client, document_name)
+    snapshot = visible_filter(client, owner, document_name)
     return gather_document(client, COLLECTION_NAME, document_name, snapshot)

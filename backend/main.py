@@ -21,6 +21,7 @@ from vector_store import (
 )
 from document_coverage import needs_document_coverage, CoverageUnavailable
 from generation import generate_answer
+from ownership import require_user, USER_HEADER
 
 
 # --------------------------------------------------
@@ -119,7 +120,10 @@ app.add_middleware(
 
 from upload_processing import UploadGate, handle as handle_upload
 UPLOAD_OPENAPI = {
-    "parameters": [{"in": "header", "name": "X-DocLens-Internal-Key", "required": True, "schema": {"type": "string"}}],
+    "parameters": [
+        {"in": "header", "name": "X-DocLens-Internal-Key", "required": True, "schema": {"type": "string"}},
+        {"in": "header", "name": USER_HEADER, "required": True, "schema": {"type": "string"}},
+    ],
     "requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
         "type": "object", "required": ["file"], "additionalProperties": False,
         "properties": {"file": {"type": "string", "format": "binary"}},
@@ -213,6 +217,7 @@ async def process_document(request: Request):
 def ask_question(
     request: AskRequest,
     _: None = Depends(require_internal_auth),
+    owner: str = Depends(require_user),
 ):
 
     question = request.question.strip()
@@ -227,11 +232,11 @@ def ask_question(
     retrieval_start = time.perf_counter()
     try:
         if comprehensive:
-            results = complete_document_context(request.document_name)
+            results = complete_document_context(request.document_name, owner=owner)
         else:
             results = hybrid_search(
                 query=question, query_embedding=create_embedding(question),
-                limit=3, document_name=request.document_name,
+                limit=3, document_name=request.document_name, owner=owner,
             )
     except CoverageUnavailable as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

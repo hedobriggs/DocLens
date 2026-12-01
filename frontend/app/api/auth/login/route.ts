@@ -4,6 +4,7 @@ import {
   createSession,
   sessionCookieOptions,
   SESSION_COOKIE,
+  userIdForEmail,
   verifyCredentials,
 } from "../../../../lib/auth";
 
@@ -50,7 +51,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const token = await createSession();
+    const token = await createSession(userIdForEmail(body.email));
 
     const response = NextResponse.json({
       success: true,

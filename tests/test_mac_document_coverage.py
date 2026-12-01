@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import unittest
 
-from test_mac_upload_limits import UploadLimits, ROOT
+from test_mac_upload_limits import UploadLimits, ROOT, OWNER
 import fitz
 
 EMPLOYERS = ['Aster Research', 'Birch Analytics', 'Cobalt Systems', 'Delta Robotics', 'Elm Computing']
@@ -34,7 +34,7 @@ class Coverage(UploadLimits):
         response = self.api.post('/documents/process', headers=self.headers,
                                  files={'file': ('synthetic-cv.pdf', data, 'application/pdf')})
         self.assertEqual(response.status_code, 200, response.text)
-        return self.storage.complete_document_context('synthetic-cv.pdf')
+        return self.storage.complete_document_context('synthetic-cv.pdf', owner=OWNER)
 
     def test_coverage_all_five_with_original_citations_and_real_prompt(self):
         points = self.seed_cv()
@@ -89,10 +89,10 @@ class Coverage(UploadLimits):
                 chunks = [{'text':'Employer: Other Revision', 'metadata': {
                     'document_name':'synthetic-cv.pdf','page_number':1,'chunk_id':0}}]
                 self.publication.replace(self.storage.client, self.storage.COLLECTION_NAME,
-                                         'synthetic-cv.pdf',chunks,[[1.0]+[0.0]*383])
+                                         'synthetic-cv.pdf',chunks,[[1.0]+[0.0]*383], owner=OWNER)
             return batch, offset
         with patch.object(self.storage.client, 'scroll', side_effect=scroll):
-            result = self.storage.complete_document_context('synthetic-cv.pdf')
+            result = self.storage.complete_document_context('synthetic-cv.pdf', owner=OWNER)
         self.assertGreater(len(calls), 1)
         self.assertTrue(all(f == calls[0] for f in calls))
         text = '\n'.join(p.payload['text'] for p in result)
@@ -105,15 +105,15 @@ class Coverage(UploadLimits):
         self.publication.replace(self.storage.client, self.storage.COLLECTION_NAME,
             'other.pdf', [{'text':'Unrelated private employer', 'metadata': {
                 'document_name':'other.pdf','page_number':1,'chunk_id':'p1-c1'}}],
-            [[1.0]+[0.0]*383])
-        selected = self.storage.complete_document_context('synthetic-cv.pdf')
+            [[1.0]+[0.0]*383], owner=OWNER)
+        selected = self.storage.complete_document_context('synthetic-cv.pdf', owner=OWNER)
         self.assertEqual(len(selected), 7)
         self.assertTrue(all(p.payload['document_name']=='synthetic-cv.pdf' for p in selected))
         from document_coverage import CoverageUnavailable
         self.storage.client.delete_payload(self.storage.COLLECTION_NAME,
                                           keys=['page_number'], points=[selected[0].id])
         with self.assertRaises(CoverageUnavailable):
-            self.storage.complete_document_context('synthetic-cv.pdf')
+            self.storage.complete_document_context('synthetic-cv.pdf', owner=OWNER)
 
     def test_coverage_explicit_mode_and_normal_search_unchanged(self):
         points = self.seed_cv()
