@@ -190,6 +190,14 @@ jobs:
               image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "$image" || status=1
           done
           exit "$status"   # scan both images before failing
+      - name: Where the vulnerable packages are
+        if: failure()
+        run: |
+          for image in "$BACKEND_IMAGE" "$FRONTEND_IMAGE"; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+              image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --quiet --format template \
+              --template '{{range .}}{{$t := .Target}}{{range .Vulnerabilities}}{{.PkgName}} {{.InstalledVersion}} -> {{.FixedVersion}} in {{$t}} {{.PkgPath}}{{"\n"}}{{end}}{{end}}' "$image"
+          done
       - name: Trivy config scan (Dockerfiles, Compose)
         run: >
           docker run --rm -v "$PWD:/src:ro" "$TRIVY_IMAGE"
