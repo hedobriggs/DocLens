@@ -7,6 +7,7 @@
 !embeddings.py
 !generation.py
 !main.py
+!ownership.py
 !requirements.txt
 !upload_processing.py
 !vector_store.py
