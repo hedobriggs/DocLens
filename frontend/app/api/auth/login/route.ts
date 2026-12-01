@@ -7,8 +7,11 @@ import {
   userIdForEmail,
   verifyCredentials,
 } from "../../../../lib/auth";
+import { clientAddress, LoginLimiter } from "../../../../lib/rate-limit";
 
 export const runtime = "nodejs";
+
+const limiter = new LoginLimiter();
 
 export async function POST(request: NextRequest) {
   try {
@@ -24,10 +27,21 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const address = clientAddress(request.headers);
+    const wait = limiter.retryAfter(address, body.email);
+    if (wait > 0) {
+      return NextResponse.json(
+        { error: "Too many sign-in attempts. Please wait and try again." },
+        { status: 429, headers: { "Retry-After": String(wait) } }
+      );
+    }
+
     const valid = await verifyCredentials(
       body.email,
       body.password
     );
+    if (valid) limiter.succeeded(address, body.email);
+    else limiter.failed(address, body.email);
     try {
   await fetch("http://backend:8000/internal/auth-event", {
     method: "POST",

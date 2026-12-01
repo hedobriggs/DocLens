@@ -7,10 +7,14 @@
 !app/api/ask/
 !app/api/ask/route.ts
 !app/api/auth/
+!app/api/auth/callback/
+!app/api/auth/callback/route.ts
 !app/api/auth/login/
 !app/api/auth/login/route.ts
 !app/api/auth/logout/
 !app/api/auth/logout/route.ts
+!app/api/auth/sso/
+!app/api/auth/sso/route.ts
 !app/api/documents/
 !app/api/documents/process/
 !app/api/documents/route.ts
@@ -23,6 +27,7 @@
 !app/favicon.ico
 !app/globals.css
 !app/layout.tsx
+!app/login-form.tsx
 !app/page.tsx
 !app/privacy/
 !app/privacy/page.tsx
@@ -30,6 +35,9 @@
 !eslint.config.mjs
 !lib/
 !lib/auth.ts
+!lib/authentik.ts
+!lib/oidc.ts
+!lib/rate-limit.ts
 !next.config.ts
 !package-lock.json
 !package.json

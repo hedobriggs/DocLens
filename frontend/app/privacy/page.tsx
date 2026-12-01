@@ -30,6 +30,17 @@ export default function PrivacyPage() {
         </section>
 
         <section className="space-y-2">
+          <h2 className="text-xl font-semibold">Signing in</h2>
+          <p>
+            You can sign in with Google, LinkedIn or an email address and password. Sign-in is
+            handled by our account service, which keeps your name, email address and login
+            details. DocLens itself only receives your account ID and your verified email address.
+            We use the email address only for notices about your data, such as the automatic
+            clean-up warning below.
+          </p>
+        </section>
+
+        <section className="space-y-2">
           <h2 className="text-xl font-semibold">Where your documents are kept</h2>
           <p>Each document is kept in three places on the DocLens server:</p>
           <ul className="list-disc space-y-1 pl-6">
@@ -60,8 +71,8 @@ export default function PrivacyPage() {
           <h2 className="text-xl font-semibold">Deleting your account</h2>
           <p>
             Choose <strong>Delete my account and data</strong> at the bottom of the document list.
-            Every document, file, search passage and record belonging to you is removed, and you are
-            signed out. This cannot be undone.
+            Every document, file, search passage and record belonging to you is removed, your
+            sign-in account is deleted, and you are signed out. This cannot be undone.
           </p>
         </section>
 
