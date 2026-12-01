@@ -34,33 +34,31 @@ def load_backend(storage_dir):
         import vector_store
     vector_store.client = QdrantClient(path=storage_dir, force_disable_check_same_thread=True)
     import embeddings
-    from chunking import chunk_text
-    return vector_store, embeddings, chunk_text
+    from chunking import split_pages
+    return vector_store, embeddings, split_pages
 
 
-def index(cases, vector_store, embeddings, chunk_text):
-    """Chunk and index each synthetic document the same way uploads do."""
+def index(cases, vector_store, embeddings, split_pages):
+    """Split and index each synthetic document the same way uploads do."""
+    from langchain_core.documents import Document
     for name, pages in cases['documents'].items():
-        chunks = [
-            {'text': text, 'metadata': {'document_name': name, 'page_number': page,
-                                        'chunk_id': f'p{page}-c{number}'}}
-            for page, page_text in enumerate(pages, 1)
-            for number, text in enumerate(chunk_text(page_text, 1000, 200), 1)
-        ]
-        vectors = embeddings.create_embeddings([c['text'] for c in chunks])
+        page_docs = [Document(page_content=text, metadata={'document_name': name, 'page_number': page})
+                     for page, text in enumerate(pages, 1)]
+        chunks = split_pages(page_docs)
+        vectors = embeddings.create_embeddings([c.page_content for c in chunks])
         vector_store.replace_document(name, chunks, vectors, owner=OWNER)
 
 
 def search(question, vector_store, embeddings):
-    vector = embeddings.create_embedding(question)
-    return vector_store.hybrid_search(question, vector, limit=TOP_K, owner=OWNER)
+    """Search through the same LangChain retriever the app uses."""
+    return vector_store.DocLensRetriever(owner=OWNER, k=TOP_K).invoke(question)
 
 
 def retrieval_eval(cases, vector_store, embeddings):
     results = []
     for case in cases['questions']:
-        found = [(p.payload['document_name'], p.payload['page_number'])
-                 for p in search(case['q'], vector_store, embeddings)]
+        found = [(doc.metadata['document_name'], doc.metadata['page_number'])
+                 for doc in search(case['q'], vector_store, embeddings)]
         target = (case['doc'], case['page'])
         rank = found.index(target) + 1 if target in found else None
         results.append({'question': case['q'], 'expected': list(target), 'found': found, 'rank': rank})
@@ -83,7 +81,7 @@ def answer_eval(cases, vector_store, embeddings):
         except AnswerUnavailable as error:
             reply = {'answer': f'UNAVAILABLE: {error}', 'source_ids': []}
         answer = reply.get('answer', '')
-        cited = [(chunks[i - 1].payload['document_name'], chunks[i - 1].payload['page_number'])
+        cited = [(chunks[i - 1].metadata['document_name'], chunks[i - 1].metadata['page_number'])
                  for i in reply.get('source_ids', []) if isinstance(i, int) and 1 <= i <= len(chunks)]
         facts = all(fact.lower() in answer.lower() for fact in case['expect'])
         citation = (case['doc'], case['page']) in cited
@@ -101,8 +99,8 @@ def main():
     cases = json.loads((HERE / 'cases.json').read_text())
 
     with tempfile.TemporaryDirectory() as storage_dir:
-        vector_store, embeddings, chunk_text = load_backend(storage_dir)
-        index(cases, vector_store, embeddings, chunk_text)
+        vector_store, embeddings, split_pages = load_backend(storage_dir)
+        index(cases, vector_store, embeddings, split_pages)
         report = {'retrieval': retrieval_eval(cases, vector_store, embeddings)}
         if args.answers:
             report['answers'] = answer_eval(cases, vector_store, embeddings)

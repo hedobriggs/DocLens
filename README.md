@@ -10,7 +10,7 @@ citations. DocLens runs a Next.js frontend, a Python API and Qdrant using Docker
 ## Repository
 
 - `frontend/` — login, document upload and question workspace.
-- `backend/` — bounded PDF processing, retrieval, AI answers (Gemini, a local Ollama model or Claude on Bedrock) with retries, and citations.
+- `backend/` — bounded PDF processing, retrieval, AI answers (Gemini, a local Ollama model or Claude on Bedrock) with retries, and citations. The RAG pipeline (loading, splitting, embeddings, retriever, prompt and chat models) is built with LangChain; see `docs/ARCHITECTURE.md`.
 - `deploy/portable/` — the single supported Docker package and synthetic smoke test.
 - `tests/` — upload/recovery, coverage, browser and publication regressions.
 - `docs/` — architecture, test instructions and the current cleanup review.

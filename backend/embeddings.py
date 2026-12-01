@@ -1,4 +1,11 @@
+"""Text embeddings through LangChain's Hugging Face integration.
 
+`embedder` is a standard LangChain `Embeddings` object (HuggingFaceEmbeddings,
+running all-MiniLM-L6-v2 locally with sentence-transformers), so anything in
+LangChain that takes embeddings can use it. The two helpers below add what
+DocLens needs on top: one model call at a time (inference_lock), batches with
+progress for large uploads, and a cancel check between batches.
+"""
 import logging
 import time
 import os
@@ -11,26 +18,28 @@ if not 1 <= INFERENCE_THREADS <= 4:
 torch.set_num_threads(INFERENCE_THREADS)
 torch.set_num_interop_threads(1)
 
-from sentence_transformers import SentenceTransformer
+from langchain_huggingface import HuggingFaceEmbeddings
 
-MODEL_NAME = "all-MiniLM-L6-v2"
+MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 BATCH_SIZE = 32
 
 logger = logging.getLogger("doclens")
 
-# Load the embedding model once
-model = SentenceTransformer(MODEL_NAME)
+# Load the embedding model once.
+embedder = HuggingFaceEmbeddings(
+    model_name=MODEL_NAME,
+    encode_kwargs={"batch_size": BATCH_SIZE},
+)
 
 
 def create_embedding(text: str) -> list[float]:
-    """Create an embedding for one piece of text."""
+    """Embed one search question."""
     with inference_lock:
-        embedding = model.encode(text)
-    return embedding.tolist()
+        return embedder.embed_query(text)
 
 
 def create_embeddings(texts: list[str], check=lambda: None, progress=lambda done, total: None) -> list[list[float]]:
-    """Create embeddings in manageable batches, reporting progress after each batch."""
+    """Embed document chunks in batches, reporting progress after each batch."""
 
     if not texts:
         return []
@@ -51,12 +60,10 @@ def create_embeddings(texts: list[str], check=lambda: None, progress=lambda done
         check()
         with inference_lock:
             check()
-            batch_embeddings = model.encode(
-                batch, batch_size=BATCH_SIZE, show_progress_bar=False,
-            )
+            batch_embeddings = embedder.embed_documents(batch)
         check()
 
-        embeddings.extend(batch_embeddings.tolist())
+        embeddings.extend(batch_embeddings)
         progress(len(embeddings), total)
 
         logger.info(

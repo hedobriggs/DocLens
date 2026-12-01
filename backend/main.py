@@ -13,11 +13,8 @@ from prometheus_client import Counter, Histogram
 from pydantic import BaseModel
 
 
-from chunking import chunk_text
-from embeddings import create_embedding, create_embeddings
-from vector_store import (
-    hybrid_search, complete_document_context,
-)
+import embeddings  # noqa: F401  (loads the embedding model at startup)
+from vector_store import DocLensRetriever, complete_document_context, to_documents
 from document_coverage import needs_document_coverage, CoverageUnavailable
 from generation import generate_answer, AnswerUnavailable
 from ownership import require_user, USER_HEADER
@@ -293,12 +290,11 @@ def ask_question(
     retrieval_start = time.perf_counter()
     try:
         if comprehensive:
-            results = complete_document_context(request.document_name, owner=owner)
+            results = to_documents(complete_document_context(request.document_name, owner=owner))
         else:
-            results = hybrid_search(
-                query=question, query_embedding=create_embedding(question),
-                limit=3, document_name=request.document_name, owner=owner,
-            )
+            # A LangChain retriever scoped to this user (and document, if chosen).
+            retriever = DocLensRetriever(owner=owner, document_name=request.document_name, k=3)
+            results = retriever.invoke(question)
     except CoverageUnavailable as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
@@ -321,8 +317,8 @@ def ask_question(
         logger.info(
             "Retrieved result | rank=%d | page=%s | chunk=%s",
             index,
-            result.payload["page_number"],
-            result.payload["chunk_id"]
+            result.metadata["page_number"],
+            result.metadata["chunk_id"]
         )
 
     # Generate grounded answer + sources actually used
@@ -348,26 +344,26 @@ def ask_question(
     )
 
     # --------------------------------------------------
-    # Build citations only from sources Gemini used
+    # Build citations only from sources the model used
     # --------------------------------------------------
 
     citations = []
 
     for source_id in source_ids:
 
-        # Gemini source numbering starts at 1
+        # Source numbering starts at 1
         if not isinstance(source_id, int) or isinstance(source_id, bool):
             continue
         result_index = source_id - 1
 
         if 0 <= result_index < len(results):
 
-            payload = results[result_index].payload
+            metadata = results[result_index].metadata
 
             citation = {
-                "document_name": payload["document_name"],
-                "page_number": payload["page_number"],
-                "chunk_id": payload["chunk_id"]
+                "document_name": metadata["document_name"],
+                "page_number": metadata["page_number"],
+                "chunk_id": metadata["chunk_id"]
             }
 
             # Prevent duplicate citations

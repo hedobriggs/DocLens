@@ -62,6 +62,22 @@ by 120,000 context characters and 1,500 chunks. Oversized requests fail explicit
 they do not generate a truncated “complete” list. Detection is an English heuristic
 and the API also accepts `comprehensive: true`.
 
+The AI pipeline is built with LangChain:
+
+| Step | LangChain piece | File |
+|---|---|---|
+| Load | each PDF page becomes a `Document` (PyMuPDF reads it, with the limits above) | `upload_processing.py` |
+| Split | `RecursiveCharacterTextSplitter`, about 1,000 characters with 200 overlap | `chunking.py` |
+| Embed | `HuggingFaceEmbeddings` (all-MiniLM-L6-v2, runs locally) | `embeddings.py` |
+| Retrieve | `DocLensRetriever`, a `BaseRetriever` over the hybrid search below, fixed to one user | `vector_store.py` |
+| Answer | `ChatPromptTemplate` piped into the chat model and a reply reader (LCEL) | `generation.py` |
+| Switch | `ChatGoogleGenerativeAI`, `ChatOllama` or `ChatBedrockConverse`, picked by `LLM_PROVIDER` | `generation.py` |
+
+The retriever keeps DocLens's own Qdrant search instead of LangChain's
+`QdrantVectorStore`, because that search is where per-user isolation and the
+revision snapshot live. Hybrid search = Qdrant vectors + BM25 keywords, fused by
+rank, then a cross-encoder reranks the candidates.
+
 The AI provider receives the question and retrieved context and returns source
 numbers; the API maps them back to document/page/chunk citations. `LLM_PROVIDER`
 chooses Gemini (default), Ollama (a local model on the home server) or Claude on

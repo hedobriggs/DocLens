@@ -19,7 +19,9 @@ from prometheus_client import Histogram, Counter
 from starlette.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from chunking import chunk_text
+from langchain_core.documents import Document
+
+from chunking import split_pages
 from ownership import valid_user_id
 
 
@@ -150,7 +152,8 @@ class Budget:
         self.check()
 
 
-def extract(data, budget, progress=lambda stage, percent: None):
+def extract(data, budget, progress=lambda stage, percent: None, name='document.pdf'):
+    """Load a PDF into one LangChain Document per page, enforcing the limits."""
     budget.check()
     try:
         document = fitz.open(stream=data, filetype='pdf')
@@ -170,7 +173,7 @@ def extract(data, budget, progress=lambda stage, percent: None):
             total += len(text)
             if len(text) > MAX_PAGE_TEXT or total > MAX_TEXT:
                 raise ProcessingError('limit', 'PDF has more text than DocLens can process.')
-            pages.append({'page_number': index, 'text': text})
+            pages.append(Document(page_content=text, metadata={'document_name': name, 'page_number': index}))
             if index % 25 == 0:
                 progress('reading pages', 20 * index // count)
         return pages
@@ -186,16 +189,14 @@ def process(data, name, owner, budget=None, progress=lambda stage, percent: None
     budget = budget or Budget()
     try:
         progress('reading pages', 0)
-        pages = extract(data, budget, progress)
+        pages = extract(data, budget, progress, name)
         budget.enter('chunking')
         chunks = []
         for page in pages:
             budget.check()
-            for number, text in enumerate(chunk_text(page['text'], 1000, 200), 1):
-                chunks.append({'text': text, 'metadata': {'document_name': name,
-                    'page_number': page['page_number'], 'chunk_id': f"p{page['page_number']}-c{number}"}})
-                if len(chunks) > MAX_CHUNKS:
-                    raise ProcessingError('limit', 'PDF has more text than DocLens can process.')
+            chunks.extend(split_pages([page]))
+            if len(chunks) > MAX_CHUNKS:
+                raise ProcessingError('limit', 'PDF has more text than DocLens can process.')
         if not chunks:
             raise ProcessingError('invalid', 'No text was found. Scanned PDFs need OCR, which is not supported yet.')
         from embeddings import create_embeddings
@@ -204,7 +205,7 @@ def process(data, name, owner, budget=None, progress=lambda stage, percent: None
         progress('embedding', 20)
         def embedded(done, total):
             progress('embedding', 20 + 70 * done // max(total, 1))
-        vectors = create_embeddings([c['text'] for c in chunks], check=budget.check, progress=embedded)
+        vectors = create_embeddings([c.page_content for c in chunks], check=budget.check, progress=embedded)
         progress('indexing', 90)
         replace_document(name, chunks, vectors, check=budget.check, stage=budget.enter, owner=owner)
         logger.info('PDF processed | bytes=%d | pages=%d | chunks=%d', len(data), len(pages), len(chunks))
