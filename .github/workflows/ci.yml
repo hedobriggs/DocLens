@@ -289,6 +289,9 @@ jobs:
               image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --ignorefile /.trivyignore --quiet --format json "$image" \
               | jq -r '.Results[] | .Target as $t | .Vulnerabilities[]? | "\(.PkgName) \(.InstalledVersion) -> \(.FixedVersion) in \($t) \(.PkgPath // "") \(.PkgIdentifier.PURL // "")"'
           done
+          # Lock files and requirement files that pin a vulnerable version.
+          docker run --rm --entrypoint sh "$BACKEND_IMAGE" -c \
+            'find / -xdev \( -name "*.lock" -o -name "requirements*.txt" -o -name "pyproject.toml" -o -name "Pipfile*" -o -name "setup.cfg" \) 2>/dev/null | xargs grep -lsE "setuptools.{0,8}70\.3\.0" 2>/dev/null' || true
       - name: Docker and Compose configuration
         run: >
           docker run --rm -v "$PWD:/src:ro" "$TRIVY_IMAGE"
