@@ -22,6 +22,7 @@ from document_coverage import needs_document_coverage, CoverageUnavailable
 from generation import generate_answer
 from ownership import require_user, USER_HEADER
 import database
+import data_controls
 
 
 # --------------------------------------------------
@@ -208,8 +209,17 @@ async def process_document(request: Request):
 def documents_list(
     _: None = Depends(require_internal_auth),
     owner: str = Depends(require_user),
+    x_doclens_user_email: Optional[str] = Header(default=None),
 ):
-    return {"documents": database.list_documents(owner)}
+    # The dashboard loads this list on sign-in: remember the contact email for
+    # data notices such as the auto-delete warning.
+    email = (x_doclens_user_email or "").strip()
+    database.remember_user(owner, email if "@" in email and len(email) <= 320 else None)
+    return {
+        "documents": database.list_documents(owner),
+        "retention_days": database.RETENTION_DAYS,
+        "warning_days": database.WARNING_DAYS,
+    }
 
 
 @app.get("/documents/{document_id}")
@@ -222,6 +232,39 @@ def document_status(
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
     return document
+
+
+@app.delete("/documents/{document_id}", status_code=204)
+def document_delete(
+    document_id: str,
+    _: None = Depends(require_internal_auth),
+    owner: str = Depends(require_user),
+):
+    """Remove one document from search (Qdrant), storage (MinIO) and the list (Postgres)."""
+    try:
+        found = data_controls.delete_document(owner, document_id)
+    except data_controls.StillProcessing:
+        raise HTTPException(status_code=409, detail="Wait for processing to finish, then delete.")
+    except Exception as error:
+        logger.warning("Document delete failed | exception=%s", type(error).__name__)
+        raise HTTPException(status_code=503, detail="The document could not be deleted right now. Try again.")
+    if not found:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+
+@app.delete("/account", status_code=204)
+def account_delete(
+    _: None = Depends(require_internal_auth),
+    owner: str = Depends(require_user),
+):
+    """Delete everything belonging to the signed-in user."""
+    try:
+        data_controls.delete_account(owner)
+    except data_controls.StillProcessing:
+        raise HTTPException(status_code=409, detail="Wait for processing to finish, then delete your account.")
+    except Exception as error:
+        logger.warning("Account delete failed | exception=%s", type(error).__name__)
+        raise HTTPException(status_code=503, detail="Your data could not be deleted right now. Try again.")
 
 
 # --------------------------------------------------
@@ -288,6 +331,9 @@ def ask_question(
 
     answer = generation_result["answer"]
     source_ids = generation_result["source_ids"]
+
+    # Asking about a document counts as using it (resets the auto-delete timer).
+    database.mark_used(owner, request.document_name)
 
     logger.info(
         "Answer generated | document=%s | sources_used=%d",

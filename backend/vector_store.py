@@ -4,7 +4,7 @@ import re
 import time
 from typing import Optional
 from uuid import uuid4
-from document_publication import visible_filter, owner_condition, replace as publish_replacement
+from document_publication import visible_filter, replace as publish_replacement, remove as remove_points
 
 from rank_bm25 import BM25Okapi
 from sentence_transformers import CrossEncoder
@@ -78,28 +78,15 @@ def create_collection():
 
 
 def delete_document(document_name: str, *, owner: str):
-    """Delete every indexed chunk of one document belonging to one user."""
-
-    if not client.collection_exists(COLLECTION_NAME):
-        return
-
-    client.delete(
-        collection_name=COLLECTION_NAME,
-        points_selector=FilterSelector(
-            filter=Filter(
-                must=[
-                    owner_condition(owner),
-                    FieldCondition(
-                        key="document_name",
-                        match=MatchValue(value=document_name),
-                    ),
-                ]
-            )
-        ),
-        wait=True,
-    )
-
+    """Delete every revision of one of a user's documents."""
+    remove_points(client, COLLECTION_NAME, owner, document_name)
     logger.info("Document deleted from Qdrant")
+
+
+def delete_owner(owner: str):
+    """Delete every document a user has indexed."""
+    remove_points(client, COLLECTION_NAME, owner)
+    logger.info("All documents of one user deleted from Qdrant")
 
 
 # --------------------------------------------------
