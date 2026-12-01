@@ -1,8 +1,15 @@
-"""Read only the backend's private settings, then replace this process with API."""
+"""Read only the backend's private settings, then replace this process with the API.
+
+`backend_start.py worker` starts the background upload worker instead.
+"""
 import json
 import os
 from pathlib import Path
 import sys
+
+if sys.argv[1:] == ['worker']:
+    # The worker needs no API secrets: it reads the queue, files and vector index.
+    os.execvp('python', ['python', '/app/worker.py'])
 
 try:
     values = json.loads(Path('/config/backend/settings.json').read_text())

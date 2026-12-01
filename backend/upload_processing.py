@@ -1,6 +1,10 @@
-"""Bounded upload admission, off-loop processing and cooperative cancellation."""
+"""Upload admission (API) and bounded PDF processing (background worker).
+
+The API only checks, stores and queues an upload, then answers straight away.
+The worker (worker.py) does the slow part: reading pages, embedding and indexing,
+while reporting progress the dashboard can show.
+"""
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import logging
 import os
@@ -18,23 +22,31 @@ from starlette.concurrency import run_in_threadpool
 from chunking import chunk_text
 from ownership import valid_user_id
 
-MAX_FILE_BYTES = 32 * 1024 * 1024
+
+def _limit(name, default):
+    value = int(os.getenv(name, str(default)))
+    if value <= 0:
+        raise ValueError(name + ' must be positive')
+    return value
+
+
+MAX_UPLOAD_MB = _limit('DOCLENS_MAX_UPLOAD_MB', 100)
+MAX_FILE_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 MAX_BODY_BYTES = MAX_FILE_BYTES + 65536
-MAX_PAGES = 300
-MAX_TEXT = 1_000_000
+MAX_PAGES = _limit('DOCLENS_MAX_PAGES', 2000)
+MAX_TEXT = _limit('DOCLENS_MAX_TEXT_CHARACTERS', 10_000_000)
 MAX_PAGE_TEXT = 100_000
-MAX_CHUNKS = 1500
-BODY_SECONDS = 15
-PROCESSING_SECONDS = 90
+MAX_CHUNKS = _limit('DOCLENS_MAX_CHUNKS', 15_000)
+BODY_SECONDS = _limit('DOCLENS_UPLOAD_TRANSFER_SECONDS', 240)
+PROCESSING_SECONDS = _limit('DOCLENS_PROCESSING_SECONDS', 1800)
+UPLOAD_SLOTS = _limit('DOCLENS_UPLOAD_SLOTS', 2)
 STAGE_SECONDS = Histogram('doclens_upload_stage_seconds', 'Upload stage duration', ['stage'])
 FAILURES = Counter('doclens_upload_failures_total', 'Upload failures', ['stage', 'kind'])
 logger = logging.getLogger('doclens')
-_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='doclens-upload')
-_admission = threading.BoundedSemaphore(1)
+_admission = threading.BoundedSemaphore(UPLOAD_SLOTS)
 
 
 class Lease:
-    transferred = False
     def __init__(self):
         self.lock = threading.Lock()
         self.released = False
@@ -45,12 +57,19 @@ class Lease:
                 _admission.release()
 
 
+class ProcessingError(Exception):
+    """A failure the user should see, e.g. a limit or an unreadable PDF."""
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+
+
 class UploadGate:
     """Authenticate/admit before multipart parsing; spool at most one bounded body."""
     def __init__(self, app):
         self.app = app
     async def __call__(self, scope, receive, send):
-        if scope['type'] != 'http' or scope['method'] != 'POST' or scope['path'] not in ('/documents/process', '/documents/extract'):
+        if scope['type'] != 'http' or scope['method'] != 'POST' or scope['path'] != '/documents/process':
             return await self.app(scope, receive, send)
         headers = dict(scope['headers'])
         secret = os.getenv('DOCLENS_SESSION_SECRET', '').encode()
@@ -65,7 +84,7 @@ class UploadGate:
         if owner is None:
             return await error(400, 'A signed-in user is required.')
         if not _admission.acquire(blocking=False):
-            return await error(429, 'Another PDF is processing. Try again when it finishes.')
+            return await error(429, 'Too many uploads at once. Try again in a moment.')
         lease = Lease()
         scope.setdefault('state', {})['upload_lease'] = lease
         scope['state']['owner'] = owner
@@ -78,7 +97,7 @@ class UploadGate:
                 except ValueError:
                     return await error(400, 'Invalid content length.')
                 if size > MAX_BODY_BYTES:
-                    return await error(413, 'PDF upload exceeds the 32 MiB limit.')
+                    return await error(413, f'PDF upload exceeds the {MAX_UPLOAD_MB} MiB limit.')
             with tempfile.SpooledTemporaryFile(max_size=1024*1024) as body:
                 started = time.monotonic()
                 total = 0
@@ -95,7 +114,7 @@ class UploadGate:
                     data = message.get('body', b'')
                     total += len(data)
                     if total > MAX_BODY_BYTES:
-                        return await error(413, 'PDF upload exceeds the 32 MiB limit.')
+                        return await error(413, f'PDF upload exceeds the {MAX_UPLOAD_MB} MiB limit.')
                     await run_in_threadpool(body.write, data)
                     if not message.get('more_body', False):
                         break
@@ -112,19 +131,18 @@ class UploadGate:
                     return {'type': 'http.request', 'body': data, 'more_body': not delivered}
                 await self.app(scope, replay, send)
         finally:
-            if not lease.transferred:
-                lease.release()
+            lease.release()
+
 
 
 @dataclass
 class Budget:
     deadline: float = field(default_factory=lambda: time.monotonic()+PROCESSING_SECONDS)
-    cancelled: threading.Event = field(default_factory=threading.Event)
     stage: str = 'extraction'
     stage_started: float = field(default_factory=time.monotonic)
     def check(self):
-        if self.cancelled.is_set() or time.monotonic() >= self.deadline:
-            raise HTTPException(504, 'PDF processing timed out or was cancelled before publication.')
+        if time.monotonic() >= self.deadline:
+            raise ProcessingError('limit', f'Processing took longer than {PROCESSING_SECONDS // 60} minutes. Try a smaller document.')
     def enter(self, name):
         STAGE_SECONDS.labels(self.stage).observe(time.monotonic()-self.stage_started)
         self.stage = name
@@ -132,35 +150,44 @@ class Budget:
         self.check()
 
 
-def extract(data, budget):
+def extract(data, budget, progress=lambda stage, percent: None):
     budget.check()
     try:
         document = fitz.open(stream=data, filetype='pdf')
     except Exception:
-        raise HTTPException(400, 'Could not read this PDF.') from None
+        raise ProcessingError('invalid', 'Could not read this PDF.') from None
     with document:
         if document.is_encrypted:
-            raise HTTPException(400, 'Encrypted PDFs are not supported.')
+            raise ProcessingError('invalid', 'Encrypted PDFs are not supported.')
         if len(document) > MAX_PAGES:
-            raise HTTPException(413, f'PDF exceeds the {MAX_PAGES}-page processing limit.')
+            raise ProcessingError('limit', f'PDF has more than {MAX_PAGES} pages.')
         pages = []
         total = 0
+        count = len(document)
         for index, page in enumerate(document, 1):
             budget.check()
             text = page.get_text('text')
             total += len(text)
             if len(text) > MAX_PAGE_TEXT or total > MAX_TEXT:
-                raise HTTPException(413, 'PDF exceeds the extracted-text processing limit.')
+                raise ProcessingError('limit', 'PDF has more text than DocLens can process.')
             pages.append({'page_number': index, 'text': text})
+            if index % 25 == 0:
+                progress('reading pages', 20 * index // count)
         return pages
 
 
-def work(data, name, budget, extract_only, owner):
+def process(data, name, owner, budget=None, progress=lambda stage, percent: None):
+    """Read, chunk, embed and publish one PDF for one user. Runs in the worker.
+
+    Progress: reading pages 0-20%, embedding 20-90%, indexing 90-99%.
+    Raises ProcessingError with a user-facing message; anything else is a
+    component failure and existing indexed data is kept.
+    """
+    budget = budget or Budget()
     try:
-        pages = extract(data, budget)
+        progress('reading pages', 0)
+        pages = extract(data, budget, progress)
         budget.enter('chunking')
-        if extract_only:
-            return {'filename': name, 'page_count': len(pages), 'pages': pages}
         chunks = []
         for page in pages:
             budget.check()
@@ -168,28 +195,36 @@ def work(data, name, budget, extract_only, owner):
                 chunks.append({'text': text, 'metadata': {'document_name': name,
                     'page_number': page['page_number'], 'chunk_id': f"p{page['page_number']}-c{number}"}})
                 if len(chunks) > MAX_CHUNKS:
-                    raise HTTPException(413, 'PDF exceeds the chunk processing limit.')
+                    raise ProcessingError('limit', 'PDF has more text than DocLens can process.')
         if not chunks:
-            raise HTTPException(400, 'No extractable text was found. Scanned PDFs require OCR, which is not supported.')
+            raise ProcessingError('invalid', 'No text was found. Scanned PDFs need OCR, which is not supported yet.')
         from embeddings import create_embeddings
         from vector_store import replace_document
         budget.enter('embedding')
-        vectors = create_embeddings([c['text'] for c in chunks], check=budget.check)
+        progress('embedding', 20)
+        def embedded(done, total):
+            progress('embedding', 20 + 70 * done // max(total, 1))
+        vectors = create_embeddings([c['text'] for c in chunks], check=budget.check, progress=embedded)
+        progress('indexing', 90)
         replace_document(name, chunks, vectors, check=budget.check, stage=budget.enter, owner=owner)
         logger.info('PDF processed | bytes=%d | pages=%d | chunks=%d', len(data), len(pages), len(chunks))
-        return {'filename': name, 'total_chunks': len(chunks), 'indexed': True}
-    except HTTPException as error:
-        FAILURES.labels(budget.stage, 'limit_or_cancel' if error.status_code in (413,504) else 'invalid').inc()
+        return {'page_count': len(pages), 'chunk_count': len(chunks)}
+    except ProcessingError as error:
+        FAILURES.labels(budget.stage, error.kind).inc()
         raise
     except Exception as error:
         FAILURES.labels(budget.stage, 'component').inc()
         logger.warning('PDF processing failed | stage=%s | exception=%s', budget.stage, type(error).__name__)
-        raise HTTPException(503, f'PDF {budget.stage} failed. Existing indexed data is retained; retry later.') from None
+        raise
     finally:
         STAGE_SECONDS.labels(budget.stage).observe(time.monotonic()-budget.stage_started)
 
 
-async def handle(request, extract_only=False):
+async def handle(request):
+    """Check, store and queue one upload. Returns the queued document (202)."""
+    import database
+    from object_store import store
+    owner = request.state.owner
     async with request.form(max_files=1, max_fields=0) as form:
         if len(form.multi_items()) != 1 or 'file' not in form:
             raise HTTPException(400, 'Exactly one PDF file is required.')
@@ -197,29 +232,30 @@ async def handle(request, extract_only=False):
         if getattr(file, 'content_type', None) != 'application/pdf':
             raise HTTPException(400, 'Only PDF files are supported.')
         name = file.filename or 'document.pdf'
-        if len(name) > 255 or any(c in name for c in ('\r','\n','\x00')):
+        if len(name) > 255 or any(c in name for c in ('\r','\n','\x00','/','\\')):
             raise HTTPException(400, 'Invalid document filename.')
-        data = await file.read(MAX_FILE_BYTES+1)
-        if not data or len(data) > MAX_FILE_BYTES:
-            raise HTTPException(413, 'PDF must contain 1 byte to 32 MiB.')
-    budget = Budget()
-    lease = request.state.upload_lease
-    future = _pool.submit(work, data, name, budget, extract_only, request.state.owner)
-    lease.transferred = True
-    future.add_done_callback(lambda _: lease.release())
-    waiting = asyncio.wrap_future(future)
-    waiting.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
-    try:
-        while True:
-            done, _ = await asyncio.wait([waiting], timeout=.1)
-            if done:
-                return waiting.result()
-            if time.monotonic() >= budget.deadline:
-                budget.cancelled.set()
-                raise HTTPException(504, 'PDF processing exceeded 90 seconds. Retry a smaller document.')
-            if await request.is_disconnected():
-                budget.cancelled.set()
-                raise HTTPException(499, 'Upload cancelled before completion.')
-    except asyncio.CancelledError:
-        budget.cancelled.set()
-        raise
+        size = file.size
+        if size is None:
+            await file.seek(0, os.SEEK_END)
+            size = await run_in_threadpool(file.file.tell)
+        if not size or size > MAX_FILE_BYTES:
+            raise HTTPException(413, f'PDF must contain 1 byte to {MAX_UPLOAD_MB} MiB.')
+        await file.seek(0)
+        if await file.read(5) != b'%PDF-':
+            raise HTTPException(400, 'This file is not a PDF.')
+        await file.seek(0)
+        try:
+            reserved = await run_in_threadpool(database.begin_upload, owner, name, size)
+        except database.DocumentBusy:
+            raise HTTPException(409, 'This document is already being processed. Wait for it to finish.') from None
+        try:
+            started = time.monotonic()
+            await run_in_threadpool(store().put, reserved['object_key'], file.file)
+            STAGE_SECONDS.labels('storage').observe(time.monotonic() - started)
+        except Exception as error:
+            FAILURES.labels('storage', 'component').inc()
+            logger.warning('PDF storage failed | exception=%s', type(error).__name__)
+            await run_in_threadpool(database.mark_failed, reserved['id'], 'The file could not be stored. Try again later.')
+            raise HTTPException(503, 'The file could not be stored. Try again later.') from None
+    await run_in_threadpool(database.finish_upload, reserved['id'])
+    return await run_in_threadpool(database.get_document, owner, reserved['id'])

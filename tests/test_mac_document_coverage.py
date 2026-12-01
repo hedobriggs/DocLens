@@ -31,9 +31,7 @@ class Coverage(UploadLimits):
             for text in texts:
                 doc.new_page().insert_text((30,40), text)
             data = doc.tobytes()
-        response = self.api.post('/documents/process', headers=self.headers,
-                                 files={'file': ('synthetic-cv.pdf', data, 'application/pdf')})
-        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.upload(data, 'synthetic-cv.pdf')['status'], 'ready')
         return self.storage.complete_document_context('synthetic-cv.pdf', owner=OWNER)
 
     def test_coverage_all_five_with_original_citations_and_real_prompt(self):

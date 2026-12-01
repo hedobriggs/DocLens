@@ -6,7 +6,6 @@ import secrets
 from typing import Optional
 
 
-import fitz
 from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from prometheus_fastapi_instrumentator import Instrumentator
@@ -22,6 +21,7 @@ from vector_store import (
 from document_coverage import needs_document_coverage, CoverageUnavailable
 from generation import generate_answer
 from ownership import require_user, USER_HEADER
+import database
 
 
 # --------------------------------------------------
@@ -196,17 +196,32 @@ def root():
 
 
 # --------------------------------------------------
-# Extract PDF text page-by-page
+# Documents: upload (queued for the worker), list and status
 # --------------------------------------------------
 
-@app.post("/documents/extract", openapi_extra=UPLOAD_OPENAPI)
-async def extract_document(request: Request):
-    return await handle_upload(request, extract_only=True)
-
-
-@app.post("/documents/process", openapi_extra=UPLOAD_OPENAPI)
+@app.post("/documents/process", status_code=202, openapi_extra=UPLOAD_OPENAPI)
 async def process_document(request: Request):
     return await handle_upload(request)
+
+
+@app.get("/documents")
+def documents_list(
+    _: None = Depends(require_internal_auth),
+    owner: str = Depends(require_user),
+):
+    return {"documents": database.list_documents(owner)}
+
+
+@app.get("/documents/{document_id}")
+def document_status(
+    document_id: str,
+    _: None = Depends(require_internal_auth),
+    owner: str = Depends(require_user),
+):
+    document = database.get_document(owner, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return document
 
 
 # --------------------------------------------------

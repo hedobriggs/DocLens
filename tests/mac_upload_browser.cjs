@@ -8,9 +8,11 @@ const mode=process.argv[2]||'fixed';const frontend=path.resolve(process.argv[3]|
 const out=path.resolve(process.argv[4]||'/tmp/doclens-browser-evidence');fs.mkdirSync(out,{recursive:true});
 const readyLabel=mode==='baseline'?'Ready · 3 chunks':'Ready · 1 KiB';
 const results={mode};const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-let behavior='success',closed=false;let child,browser;const intervals=new Set();
+let behavior='success',closed=false;const accepted=new Map();let child,browser;const intervals=new Set();
 const server=http.createServer((req,res)=>{
  if(req.url==='/internal/auth-event'){req.resume();res.end('{}');return;}
+ // Document list: the background worker has finished every accepted upload.
+ if(req.method==='GET'&&req.url==='/documents'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({documents:[...accepted.values()]}));return;}
  let total=0;req.on('data',chunk=>{total+=chunk.length;if(behavior==='slow'){req.pause();setTimeout(()=>req.resume(),10);}});
  req.on('end',()=>{
   if(behavior==='hang'||behavior==='trickle'){
@@ -24,7 +26,8 @@ const server=http.createServer((req,res)=>{
   if(behavior==='invalid'){res.end('not json');return;}
   if(behavior==='oversize'){res.end('x'.repeat(70000));return;}
   if(behavior==='broken'){res.destroy();return;}
-  res.setHeader('Content-Type','application/json');res.end(JSON.stringify({filename:'existing.pdf',total_chunks:3,indexed:true,received_bytes:total}));
+  accepted.set('existing.pdf',{id:'doc-existing',name:'existing.pdf',status:'ready',stage:'ready',progress:100,error:null,size_bytes:63});
+  res.statusCode=202;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({id:'doc-existing',name:'existing.pdf',status:'queued',stage:'queued',progress:0,error:null,size_bytes:total,received_bytes:total}));
  });
 });
 function rss(){try{return Number(fs.readFileSync(`/proc/${child.pid}/status`,'utf8').match(/^VmRSS:\s+(\d+)/m)[1]);}catch{return 0;}}
@@ -44,7 +47,7 @@ async function waitReady(origin){for(let i=0;i<200;i++){if(child.exitCode!==null
  behavior='slow';const form=new FormData();form.append('file',new Blob([fs.readFileSync(path.join(process.env.DOCLENS_FREEZE_FIXTURES||path.join(require('node:os').tmpdir(),'doclens-freeze-fixtures'),'padded-28mib.pdf'))],{type:'application/pdf'}),'existing.pdf');
  const before=rss();let peak=before;const sampler=setInterval(()=>peak=Math.max(peak,rss()),20);const start=performance.now();
  const response=await fetch(origin+'/api/documents/process',{method:'POST',headers:{Cookie:cookie},body:form});
- const data=await response.json();clearInterval(sampler);if(response.status!==200||!data.indexed||data.received_bytes<28*1024*1024)throw new Error('28 MiB gateway transfer failed: '+JSON.stringify(data));
+ const data=await response.json();clearInterval(sampler);if(response.status!==202||data.status!=='queued'||data.received_bytes<28*1024*1024)throw new Error('28 MiB gateway transfer failed: '+JSON.stringify(data));
  results.gateway_28mib={status:response.status,received_bytes:data.received_bytes,seconds:(performance.now()-start)/1000,rss_before_kib:before,rss_peak_kib:peak,rss_delta_kib:peak-before};
  browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||(fs.existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),args:['--no-sandbox']});const context=await browser.newContext({viewport:{width:1280,height:900}});
  await context.addCookies([{name:'doclens_session',value:cookie.split('=')[1],domain:'127.0.0.1',path:'/',httpOnly:true,secure:false,sameSite:'Lax'}]);
@@ -57,7 +60,7 @@ async function waitReady(origin){for(let i=0;i<200;i++){if(child.exitCode!==null
   if(ui==='invalidjson'){await route.fulfill({status:502,contentType:'text/plain',body:'Bad gateway'});return;}
   if(ui==='shape'){await route.fulfill({status:200,json:{indexed:false}});return;}
   if(ui!=='success'){await route.fulfill({status:Number(ui),json:{detail:'synthetic '+ui+' failure'}});return;}
-  await route.fulfill({status:200,json:{filename:'existing.pdf',total_chunks:3,indexed:true}});
+  await route.fulfill({status:202,json:{id:'doc-existing',name:'existing.pdf',status:'queued',stage:'queued',progress:0,error:null,size_bytes:63}});
  });
  const input=page.locator('input[type=file]');const file={name:'existing.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF synthetic UI fixture; real PDF parsing is tested separately')};
  await input.setInputFiles(file);await expect(page.getByRole('button',{name:'+ Upload PDF',exact:true})).toBeEnabled();await expect(page.getByText(readyLabel,{exact:true})).toBeVisible();
@@ -71,12 +74,12 @@ async function waitReady(origin){for(let i=0;i<200;i++){if(child.exitCode!==null
    ui=name;await input.setInputFiles(file);await expect(page.getByRole('button',{name:'+ Upload PDF',exact:true})).toBeEnabled();
    await expect(page.getByText(readyLabel,{exact:true})).toBeVisible();if(await input.inputValue()!=='')throw new Error('Input not reset');cases.push(name);
   }
-  ui='hang';await input.setInputFiles(file);await expect(page.getByRole('button',{name:'Processing...',exact:true})).toBeDisabled();
+  ui='hang';await input.setInputFiles(file);await expect(page.getByRole('button',{name:'Uploading...',exact:true})).toBeDisabled();
   await page.getByRole('button',{name:'Cancel upload',exact:true}).click();await expect(page.getByText(/Upload cancelled/)).toBeVisible();await expect(page.getByRole('button',{name:'+ Upload PDF',exact:true})).toBeEnabled();cases.push('cancel');
-  await input.setInputFiles(file);await expect(page.getByRole('button',{name:'Processing...',exact:true})).toBeDisabled();await page.clock.fastForward(135001);
-  await expect(page.getByText(/Upload timed out/)).toBeVisible();await expect(page.getByRole('button',{name:'+ Upload PDF',exact:true})).toBeEnabled();cases.push('135-second browser deadline, virtual clock');
-  const previous=calls;await input.setInputFiles({name:'too-large.pdf',mimeType:'application/pdf',buffer:Buffer.alloc(32*1024*1024+1)});
-  await expect(page.getByText('PDF must contain 1 byte to 32 MiB.',{exact:true})).toBeVisible();if(calls!==previous)throw new Error('Oversize file was transmitted');cases.push('client size limit');
+  await input.setInputFiles(file);await expect(page.getByRole('button',{name:'Uploading...',exact:true})).toBeDisabled();await page.clock.fastForward(290001);
+  await expect(page.getByText(/Upload timed out/)).toBeVisible();await expect(page.getByRole('button',{name:'+ Upload PDF',exact:true})).toBeEnabled();cases.push('290-second browser transfer deadline, virtual clock');
+  const previous=calls;const tooLarge=path.join(out,'too-large.pdf');fs.writeFileSync(tooLarge,Buffer.alloc(100*1024*1024+1));await input.setInputFiles(tooLarge);fs.rmSync(tooLarge);
+  await expect(page.getByText('PDF must contain 1 byte to 100 MiB.',{exact:true})).toBeVisible();if(calls!==previous)throw new Error('Oversize file was transmitted');cases.push('client size limit');
   await page.evaluate(()=>{window.savedFormData=window.FormData;window.FormData=class{constructor(){throw new Error('synthetic FormData failure')}};});
   await input.setInputFiles(file);await expect(page.getByText('synthetic FormData failure',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'+ Upload PDF',exact:true})).toBeEnabled();
   await page.evaluate(()=>{window.FormData=window.savedFormData;});cases.push('synchronous FormData failure');results.ui_recovery_cases=cases;
@@ -92,7 +95,7 @@ async function waitReady(origin){for(let i=0;i<200;i++){if(child.exitCode!==null
   await sleep(300);controller.abort();await pending;for(let i=0;i<30&&!closed;i++)await sleep(100);if(!closed)throw new Error('Gateway did not close upstream on disconnect');results.gateway_disconnect_closed_upstream=true;
   behavior='trickle';const timeoutForm=new FormData();timeoutForm.append('file',new Blob(['synthetic'],{type:'application/pdf'}),'timeout.pdf');
   const began=performance.now();const timeoutResponse=await fetch(origin+'/api/documents/process',{method:'POST',headers:{Cookie:cookie},body:timeoutForm});const timeoutBody=await timeoutResponse.json();const seconds=(performance.now()-began)/1000;
-  if(timeoutResponse.status!==504||seconds<119||seconds>125)throw new Error('Absolute deadline failed '+seconds+' '+timeoutResponse.status);
+  if(timeoutResponse.status!==504||seconds<269||seconds>275)throw new Error('Absolute deadline failed '+seconds+' '+timeoutResponse.status);
   results.gateway_absolute_deadline={seconds,status:timeoutResponse.status,detail:timeoutBody.detail,trickle_interval_ms:200};
  }
  fs.writeFileSync(path.join(out,'results.json'),JSON.stringify(results,null,2)+'\n');console.log(JSON.stringify(results));

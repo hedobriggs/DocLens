@@ -56,7 +56,8 @@ def main():
         try:
             password='Synthetic-$literal-Password-2026'
             private=root/'.env'
-            private.write_text("GEMINI_API_KEY=synthetic-not-a-provider-key\nDOCLENS_ADMIN_EMAIL=trial@synthetic.invalid\nDOCLENS_ADMIN_PASSWORD='"+password+"'\n")
+            private.write_text("GEMINI_API_KEY=synthetic-not-a-provider-key\nDOCLENS_ADMIN_EMAIL=trial@synthetic.invalid\nDOCLENS_ADMIN_PASSWORD='"+password+"'\n"
+                               "DOCLENS_DB_PASSWORD=synthetic-database-password\nDOCLENS_STORAGE_PASSWORD=synthetic-storage-password\n")
             private.chmod(0o600)
             (package/'.runtime').mkdir(mode=0o700)
             login=package/'.runtime/test-login.json'

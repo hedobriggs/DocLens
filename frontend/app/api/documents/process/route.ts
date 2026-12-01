@@ -4,8 +4,12 @@ import { request as httpRequest } from "node:http";
 import { once } from "node:events";
 import { SESSION_COOKIE, USER_HEADER, verifySession } from "../../../../lib/auth";
 export const runtime = "nodejs";
-const MAX_BODY = 32 * 1024 * 1024 + 65536;
-const DEADLINE_MS = 120000;
+// Keep in step with DOCLENS_MAX_UPLOAD_MB on the backend (default 100).
+const MAX_UPLOAD_MB = 100;
+const MAX_BODY = MAX_UPLOAD_MB * 1024 * 1024 + 65536;
+// Transfer only: the backend stores and queues the file, then answers at once.
+// Under five minutes: common HTTP clients stop waiting for response headers at 300 s.
+const DEADLINE_MS = 270000;
 class UploadFailure extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
@@ -19,7 +23,7 @@ export async function POST(request: NextRequest) {
   const contentType = request.headers.get("content-type") || "";
   const length = request.headers.get("content-length");
   if (!contentType.toLowerCase().startsWith("multipart/form-data;")) return NextResponse.json({ detail: "A multipart PDF upload is required." }, { status: 400 });
-  if (length !== null && (!/^\d+$/.test(length) || Number(length) > MAX_BODY)) return NextResponse.json({ detail: "PDF upload exceeds the 32 MiB limit." }, { status: 413 });
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) > MAX_BODY)) return NextResponse.json({ detail: `PDF upload exceeds the ${MAX_UPLOAD_MB} MiB limit.` }, { status: 413 });
   if (!request.body) return NextResponse.json({ detail: "A PDF is required." }, { status: 400 });
   const reader = request.body.getReader();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -62,7 +66,7 @@ export async function POST(request: NextRequest) {
       request.signal.addEventListener("abort", stop, { once: true });
       upstream.on("error", () => finish(new UploadFailure(502, "Unable to reach the document service.")));
       // Absolute, including transfer: response trickle cannot reset this deadline.
-      timer = setTimeout(() => finish(new UploadFailure(504, "PDF upload exceeded the two-minute deadline. Check document status before retrying.")), DEADLINE_MS);
+      timer = setTimeout(() => finish(new UploadFailure(504, "PDF upload took too long. Check your connection and try again.")), DEADLINE_MS);
       if (request.signal.aborted) { stop(); return; }
       void (async () => {
         let sent = 0;
@@ -72,7 +76,7 @@ export async function POST(request: NextRequest) {
             if (done) { if (!settled) upstream.end(); return; }
             if (settled) return;
             sent += value.byteLength;
-            if (sent > MAX_BODY) throw new UploadFailure(413, "PDF upload exceeds the 32 MiB limit.");
+            if (sent > MAX_BODY) throw new UploadFailure(413, `PDF upload exceeds the ${MAX_UPLOAD_MB} MiB limit.`);
             if (!upstream.write(value)) await once(upstream, "drain", { signal: writableLifetime.signal });
           }
         } catch (error) {

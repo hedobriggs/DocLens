@@ -11,6 +11,7 @@
 !app/api/auth/logout/route.ts
 !app/api/documents/
 !app/api/documents/process/
+!app/api/documents/route.ts
 !app/api/documents/process/route.ts
 !app/dashboard/
 !app/dashboard/layout.tsx

@@ -29,8 +29,8 @@ def create_embedding(text: str) -> list[float]:
     return embedding.tolist()
 
 
-def create_embeddings(texts: list[str], check=lambda: None) -> list[list[float]]:
-    """Create embeddings in manageable batches."""
+def create_embeddings(texts: list[str], check=lambda: None, progress=lambda done, total: None) -> list[list[float]]:
+    """Create embeddings in manageable batches, reporting progress after each batch."""
 
     if not texts:
         return []
@@ -57,6 +57,7 @@ def create_embeddings(texts: list[str], check=lambda: None) -> list[list[float]]
         check()
 
         embeddings.extend(batch_embeddings.tolist())
+        progress(len(embeddings), total)
 
         logger.info(
             "Embedding progress | completed=%d | total=%d | elapsed=%.1fs",

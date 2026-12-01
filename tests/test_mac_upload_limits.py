@@ -1,5 +1,9 @@
 """Failure/recovery regressions, real PDF parser and real local Qdrant semantics.
 
+Uploads are stored and queued by the API, then processed by the worker; tests
+run the worker in-process with worker.run_once(). The queue uses a temporary
+SQLite database and files go to a temporary folder (Postgres/MinIO in production).
+
 Inference and generation are deliberately controlled for deterministic failures;
 real-model/server performance is measured separately, not inferred from these tests.
 """
@@ -21,6 +25,7 @@ import fitz
 from fastapi.testclient import TestClient
 from qdrant_client import QdrantClient
 from qdrant_client.models import PointStruct
+from sqlalchemy import create_engine
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = 'synthetic-user-a'
@@ -42,7 +47,7 @@ class UploadLimits(unittest.TestCase):
         for name in ('embeddings', 'generation', 'sentence_transformers'):
             modules[name] = ModuleType(name)
         modules['embeddings'].create_embedding = lambda text: [1.0]+[0.0]*383
-        modules['embeddings'].create_embeddings = lambda texts, check=lambda: None: [[1.0]+[0.0]*383 for _ in texts]
+        modules['embeddings'].create_embeddings = lambda texts, check=lambda: None, progress=lambda d, t: None: [[1.0]+[0.0]*383 for _ in texts]
         modules['generation'].generate_answer = lambda **kwargs: {'answer':'synthetic', 'source_ids':[]}
         modules['sentence_transformers'].CrossEncoder = lambda *args, **kwargs: None
         cls.modules = patch.dict(sys.modules, modules); cls.modules.start()
@@ -54,6 +59,9 @@ class UploadLimits(unittest.TestCase):
             cls.storage = importlib.import_module('vector_store')
         cls.uploads = importlib.import_module('upload_processing')
         cls.publication = importlib.import_module('document_publication')
+        cls.database = importlib.import_module('database')
+        cls.files = importlib.import_module('object_store')
+        cls.worker = importlib.import_module('worker')
 
     @classmethod
     def tearDownClass(cls):
@@ -62,6 +70,9 @@ class UploadLimits(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.storage.client = QdrantClient(path=self.temp.name, force_disable_check_same_thread=True)
+        self.database.use_engine(create_engine(f'sqlite:///{self.temp.name}/queue.db'))
+        self.files.use_store(self.files.LocalStore(Path(self.temp.name) / 'files'))
+        self.addCleanup(lambda: self.database.engine().dispose())
         self.api = TestClient(self.main.app);self.api.__enter__()
         self.headers = {'X-DocLens-Internal-Key':'synthetic-limits-key', 'X-DocLens-User':OWNER}
         self.data = pdf()
@@ -108,9 +119,17 @@ class UploadLimits(unittest.TestCase):
                         document_name='existing.pdf' if scoped else None, owner=OWNER)
                 self.assertEqual({str(p.id) for p in subsequent}, current)
 
-    def upload(self, data=None, name='existing.pdf'):
+    def post(self, data=None, name='existing.pdf'):
         return self.api.post('/documents/process',headers=self.headers,
             files={'file':(name, self.data if data is None else data,'application/pdf')})
+
+    def upload(self, data=None, name='existing.pdf'):
+        """Upload, let the worker process it, and return the final document row."""
+        response = self.post(data, name)
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(response.json()['status'], 'queued')
+        self.assertTrue(self.worker.run_once())
+        return self.database.get_document(OWNER, response.json()['id'])
 
     def visible(self, name='existing.pdf'):
         return self.storage.client.scroll(self.storage.COLLECTION_NAME,
@@ -133,58 +152,99 @@ class UploadLimits(unittest.TestCase):
         self.assertEqual(self.storage.list_documents(OWNER), [])
         self.assertEqual(self.storage.search_chunks([1.0]+[0.0]*383, 10, owner=OWNER), [])
 
-    def test_health_and_metrics_responsive_and_second_upload_rejected_while_embedding_busy(self):
+    def test_api_stays_responsive_and_accepts_uploads_while_worker_embeds(self):
         started=threading.Event();release=threading.Event()
-        def busy(texts,check):
+        def busy(texts,check,progress=lambda d,t:None):
             started.set();release.wait(5);check();return [[1.0]+[0.0]*383 for _ in texts]
+        first=self.post()
+        self.assertEqual(first.status_code,202)
         with patch('embeddings.create_embeddings',side_effect=busy), ThreadPoolExecutor() as pool:
-            future=pool.submit(self.upload)
+            future=pool.submit(self.worker.run_once)
             try:
                 self.assertTrue(started.wait(2))
-                for path in ('/','/metrics'):
+                for path in ('/','/metrics','/documents'):
                     begin=time.monotonic()
-                    self.assertEqual(pool.submit(self.api.get,path).result(timeout=.75).status_code,200)
+                    response=pool.submit(self.api.get,path,headers=self.headers).result(timeout=.75)
+                    self.assertEqual(response.status_code,200)
                     self.assertLess(time.monotonic()-begin,.75)
-                self.assertEqual(self.upload().status_code,429)
+                status=self.api.get('/documents/'+first.json()['id'],headers=self.headers).json()
+                self.assertEqual((status['status'],status['stage'],status['progress']),('processing','embedding',20))
+                # The same document cannot be queued twice; a different one can.
+                self.assertEqual(self.post().status_code,409)
+                self.assertEqual(self.post(name='another.pdf').status_code,202)
             finally:release.set()
-            self.assertEqual(future.result(timeout=5).status_code,200)
+            self.assertTrue(future.result(timeout=5))
+        self.assertEqual(self.database.get_document(OWNER,first.json()['id'])['status'],'ready')
+        self.assertTrue(self.worker.run_once())
+        self.assertFalse(self.worker.run_once())
+        names={d['name']:d['status'] for d in self.api.get('/documents',headers=self.headers).json()['documents']}
+        self.assertEqual(names,{'existing.pdf':'ready','another.pdf':'ready'})
 
-    def test_limits_and_scans_leave_old_revision_unchanged(self):
+    def test_progress_is_reported_through_each_stage(self):
+        stages=[]
+        original=self.database.report_progress
+        def record(document_id,stage,progress):
+            stages.append((stage,progress));original(document_id,stage,progress)
+        with patch.object(self.database,'report_progress',side_effect=record):
+            done=self.upload(pdf(3))
+        self.assertEqual(done['status'],'ready');self.assertEqual(done['progress'],100)
+        self.assertEqual((done['page_count'],done['chunk_count']),(3,3))
+        self.assertEqual([stage for stage,_ in stages],['reading pages','embedding','indexing'])
+
+    def test_limits_and_scans_fail_the_job_and_leave_old_revision_unchanged(self):
         old=self.old()
-        cases=[('MAX_PAGES',1,pdf(2)),('MAX_TEXT',5,pdf()),('MAX_PAGE_TEXT',5,pdf()),('MAX_CHUNKS',1,pdf(2))]
-        for limit,value,data in cases:
+        cases=[('MAX_PAGES',1,pdf(2),'pages'),('MAX_TEXT',5,pdf(),'more text'),
+               ('MAX_PAGE_TEXT',5,pdf(),'more text'),('MAX_CHUNKS',1,pdf(2),'more text')]
+        for limit,value,data,message in cases:
             with self.subTest(limit=limit),patch.object(self.uploads,limit,value):
-                self.assertEqual(self.upload(data).status_code,413)
+                done=self.upload(data)
+                self.assertEqual(done['status'],'failed');self.assertIn(message,done['error'])
                 self.assertEqual({str(p.id) for p in self.visible()},old)
-        self.assertEqual(self.upload(pdf(text='')).status_code,400)
-        self.assertEqual(self.upload(b'broken PDF').status_code,400)
+        self.assertIn('OCR',self.upload(pdf(text=''))['error'])
+        self.assertEqual(self.post(b'broken PDF').status_code,400)
+        self.assertEqual(self.upload(b'%PDF-broken')['error'],'Could not read this PDF.')
         self.assertEqual({str(p.id) for p in self.visible()},old)
 
     def test_embedding_failure_preserves_existing_points_and_hides_exception_text(self):
         old=self.old()
         with patch('embeddings.create_embeddings',side_effect=RuntimeError('sensitive-value-must-not-appear')):
-            with self.assertLogs('doclens',level='WARNING') as logs:response=self.upload()
-        self.assertEqual(response.status_code,503)
-        self.assertNotIn('sensitive-value',response.text+' '.join(logs.output))
+            with self.assertLogs('doclens',level='WARNING') as logs:done=self.upload()
+        self.assertEqual(done['status'],'failed')
+        self.assertNotIn('sensitive-value',str(done)+' '.join(logs.output))
         self.assertIn('RuntimeError',' '.join(logs.output))
         self.assertEqual({str(p.id) for p in self.visible()},old)
+        # A failed document can be uploaded again.
+        self.assertEqual(self.upload()['status'],'ready')
 
-    def test_timeout_holds_admission_until_worker_exits_and_never_publishes(self):
-        old=self.old();started=threading.Event();release=threading.Event()
-        def busy(texts,check):
-            started.set();release.wait(4);check();return [[1.0]+[0.0]*383 for _ in texts]
-        with patch.object(self.uploads,'PROCESSING_SECONDS',.15),patch('embeddings.create_embeddings',side_effect=busy):
-            try:
-                response=self.upload();self.assertTrue(started.is_set())
-                self.assertEqual(response.status_code,504)
-                self.assertEqual(self.upload().status_code,429)
-                self.assertEqual({str(p.id) for p in self.visible()},old)
-            finally:release.set()
-            deadline=time.monotonic()+3
-            while not self.uploads._admission.acquire(blocking=False):
-                self.assertLess(time.monotonic(),deadline);time.sleep(.01)
-            self.uploads._admission.release()
-        self.assertEqual(self.upload().status_code,200)
+    def test_processing_time_limit_fails_job_and_never_publishes(self):
+        old=self.old()
+        def slow(texts,check,progress=lambda d,t:None):
+            time.sleep(.2);check();return [[1.0]+[0.0]*383 for _ in texts]
+        with patch.object(self.uploads,'PROCESSING_SECONDS',.1),patch('embeddings.create_embeddings',side_effect=slow):
+            done=self.upload()
+        self.assertEqual(done['status'],'failed');self.assertIn('longer than',done['error'])
+        self.assertEqual({str(p.id) for p in self.visible()},old)
+
+    def test_worker_that_died_mid_job_is_retried_then_given_up(self):
+        from datetime import timedelta
+        queued=self.post().json()
+        self.assertIsNotNone(self.database.claim_next())  # a worker claims it, then "dies"
+        self.assertIsNone(self.database.claim_next())     # not stale yet
+        for attempt in (2,3):
+            self.assertIsNotNone(self.database.claim_next(stale_after=timedelta(0)))
+        self.assertIsNone(self.database.claim_next(stale_after=timedelta(0)))
+        done=self.database.get_document(OWNER,queued['id'])
+        self.assertEqual(done['status'],'failed');self.assertIn('repeatedly',done['error'])
+
+    def test_storage_failure_marks_document_failed(self):
+        class Broken:
+            def put(self,key,fileobj):raise ConnectionError('synthetic storage outage')
+        with patch.object(self.files,'_store',Broken()):
+            response=self.post()
+        self.assertEqual(response.status_code,503)
+        [document]=self.database.list_documents(OWNER)
+        self.assertEqual(document['status'],'failed')
+        self.assertEqual(self.upload()['status'],'ready')
 
     def test_partial_batch_and_pointer_failure_preserve_all_read_paths(self):
         old=self.old()
@@ -257,11 +317,11 @@ class UploadLimits(unittest.TestCase):
             self.assertEqual((status,reads),(413,1))
         with patch.object(self.uploads,'BODY_SECONDS',.01):
             status,reads=asyncio.run(run(auth,[]));self.assertEqual(status,408)
-        self.assertEqual(self.upload().status_code,200)
+        self.assertEqual(self.upload()['status'],'ready')
 
     def test_openapi_preserves_multipart_upload_and_required_auth_header(self):
         schema=self.api.get('/openapi.json').json()
-        for path in ('/documents/process','/documents/extract'):
+        for path in ('/documents/process',):
             operation=schema['paths'][path]['post']
             body=operation['requestBody']['content']['multipart/form-data']['schema']
             self.assertEqual(body['properties']['file']['format'],'binary')
@@ -270,9 +330,9 @@ class UploadLimits(unittest.TestCase):
 
     def test_exact_file_byte_limit_and_one_byte_over_preserve_index(self):
         with patch.object(self.uploads,'MAX_FILE_BYTES',len(self.data)):
-            self.assertEqual(self.upload().status_code,200)
+            self.assertEqual(self.upload()['status'],'ready')
             old={str(p.id) for p in self.visible()}
-            self.assertEqual(self.upload(self.data+b' ').status_code,413)
+            self.assertEqual(self.post(self.data+b' ').status_code,413)
             self.assertEqual({str(p.id) for p in self.visible()},old)
 
     def test_lost_publication_acknowledgement_retains_old_and_only_complete_new_revision(self):
@@ -289,23 +349,14 @@ class UploadLimits(unittest.TestCase):
         self.assertTrue(all(p.payload['text']=='Complete new evidence' for p in self.visible()))
         self.assertEqual(len(self.storage.client.retrieve(self.storage.COLLECTION_NAME,ids=list(old))),len(old))
 
-    def test_disconnect_stops_work_before_publication(self):
+    def test_disconnect_during_transfer_stores_and_queues_nothing(self):
         import requests
-        old=self.old();started=threading.Event();release=threading.Event()
-        def busy(texts,check):
-            started.set();release.wait(3);check();return [[1.0]+[0.0]*383 for _ in texts]
         prepared=requests.Request('POST','http://testserver/documents/process',headers=self.headers,
             files={'file':('existing.pdf',self.data,'application/pdf')}).prepare()
         async def run():
-            sent=[];received=False
-            async def receive():
-                nonlocal received
-                if not received:
-                    received=True
-                    return {'type':'http.request','body':prepared.body,'more_body':False}
-                if started.is_set():return {'type':'http.disconnect'}
-                await asyncio.sleep(1)
-                return {'type':'http.disconnect'}
+            sent=[];messages=[{'type':'http.request','body':prepared.body[:100],'more_body':True},
+                               {'type':'http.disconnect'}]
+            async def receive():return messages.pop(0)
             async def send(message):sent.append(message)
             scope={'type':'http','http_version':'1.1','method':'POST','scheme':'http',
                 'path':'/documents/process','raw_path':b'/documents/process','query_string':b'',
@@ -313,16 +364,10 @@ class UploadLimits(unittest.TestCase):
                 'headers':[(k.lower().encode(),v.encode()) for k,v in prepared.headers.items()]}
             await self.main.app(scope,receive,send)
             return sent
-        with patch('embeddings.create_embeddings',side_effect=busy):
-            try:
-                result=asyncio.run(run());self.assertTrue(started.is_set())
-                self.assertEqual(result[0]['status'],499)
-            finally:release.set()
-            deadline=time.monotonic()+3
-            while not self.uploads._admission.acquire(blocking=False):
-                self.assertLess(time.monotonic(),deadline);time.sleep(.01)
-            self.uploads._admission.release()
-        self.assertEqual({str(p.id) for p in self.visible()},old)
-
+        self.assertEqual(asyncio.run(run()),[])
+        self.assertEqual(self.database.list_documents(OWNER),[])
+        self.assertFalse(self.worker.run_once())
+        # The upload slot was given back.
+        self.assertEqual(self.upload()['status'],'ready')
 
 if __name__=='__main__':unittest.main(verbosity=2)
