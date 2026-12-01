@@ -15,7 +15,7 @@
     "backend/metrics.py": "ad3ff188f5c54bc670992b22c4d2bea55d574b9cb3bc3927587abc4c1013423d",
     "backend/object_store.py": "a005f8416d419235ee2d3a86ef0ca51121850aa9227f22994870743edc3c1c5d",
     "backend/ownership.py": "33d326ed10e1eb2414b9079f86a0f4b2a710e24e0a674feeabfa7de089e607ab",
-    "backend/requirements.txt": "04077010d0bb3651d6647a569cc68c32073692374a4979958bfe58d4e31befdb",
+    "backend/requirements.txt": "af0fd2d16f6a0cf310063d10d1211f2b8b1106ff80e6c62ee781134788fac704",
     "backend/upload_processing.py": "669da47c178bc7e9d9518b5a80f3b421499bab187346bf05053aa3f132cdd5fa",
     "backend/vector_store.py": "8bc2487eed2ea7a22d87762f02a0fa905480f573b4a8b28301092d92d102e236",
     "backend/worker.py": "a0fd8e7ccc18dd98291ca22b369f4c4f0ddd000f4f1695b7ba434a3fb84c4666",
