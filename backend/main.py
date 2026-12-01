@@ -137,6 +137,9 @@ app.add_middleware(UploadGate)
 # Prometheus monitoring
 # --------------------------------------------------
 
+import metrics
+metrics.register()
+
 Instrumentator(
     should_group_status_codes=False,
     should_ignore_untemplated=True,

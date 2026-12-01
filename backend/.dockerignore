@@ -10,6 +10,7 @@
 !generation.py
 !mailer.py
 !main.py
+!metrics.py
 !object_store.py
 !ownership.py
 !requirements.txt

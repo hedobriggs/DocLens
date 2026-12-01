@@ -1,0 +1,75 @@
+# Prometheus alert rules for DocLens. Each alert says what is wrong in plain words.
+groups:
+  - name: doclens
+    rules:
+      - alert: DocLensBackendDown
+        expr: up{job="doclens-backend"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "DocLens API is not responding"
+          description: "Prometheus has not reached the DocLens backend for 2 minutes. Users cannot upload or ask questions."
+
+      - alert: DocLensWorkerDown
+        expr: up{job="doclens-worker"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "DocLens upload worker is not running"
+          description: "Uploads will wait in the queue and the 30-day clean-up will not run until the worker is back."
+
+      - alert: DocLensDatabaseUnreachable
+        expr: doclens_database_up == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "DocLens cannot read its database"
+          description: "The documents table in Postgres could not be read for 2 minutes."
+
+      - alert: DocLensUploadsStuck
+        expr: doclens_queue_oldest_waiting_seconds > 900
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Uploads have been waiting over 15 minutes"
+          description: "The oldest queued document has waited {{ $value | humanizeDuration }}. Check the worker logs."
+
+      - alert: DocLensProcessingFailures
+        expr: increase(doclens_worker_jobs_total{outcome="error"}[30m]) > 2
+        labels: {severity: warning}
+        annotations:
+          summary: "Several uploads failed to process"
+          description: "More than 2 documents failed with a component error in 30 minutes (embedding, index or storage)."
+
+      - alert: DocLensAIErrors
+        expr: |
+          sum(rate(doclens_llm_requests_total{status="error"}[10m]))
+            / clamp_min(sum(rate(doclens_llm_requests_total[10m])), 1e-9) > 0.2
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Over 20% of AI answers are failing"
+          description: "The AI provider is failing after retries. Check its status page, API key or quota."
+
+      - alert: DocLensAISlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(doclens_llm_duration_seconds_bucket[15m]))) > 30
+        for: 15m
+        labels: {severity: info}
+        annotations:
+          summary: "AI answers are slow"
+          description: "95% of answers took up to {{ $value | humanizeDuration }} in the last 15 minutes."
+
+      - alert: DocLensServerErrors
+        expr: sum(rate(http_requests_total{job="doclens-backend", status=~"5.."}[5m])) > 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "DocLens API is returning server errors"
+          description: "More than one 5xx response every 10 seconds for 10 minutes."
+
+      - alert: DocLensLoginFailuresSpike
+        expr: increase(doclens_auth_login_failure_total[10m]) > 20
+        labels: {severity: warning}
+        annotations:
+          summary: "Many failed DocLens sign-ins"
+          description: "Over 20 failed sign-ins in 10 minutes. Someone may be guessing passwords."
