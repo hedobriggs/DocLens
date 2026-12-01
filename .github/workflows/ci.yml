@@ -196,6 +196,9 @@ jobs:
               image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --quiet --format template \
               --template '{{range .}}{{$t := .Target}}{{range .Vulnerabilities}}{{.PkgName}} {{.InstalledVersion}} -> {{.FixedVersion}} in {{$t}} {{.PkgPath}}{{"\n"}}{{end}}{{end}}' "$image"
           done
+          # Python packages Trivy lists without a path: show their files.
+          docker run --rm --entrypoint sh "$BACKEND_IMAGE" -c \
+            'find / -xdev \( -name "*.dist-info" -o -name "*.egg-info" -o -name "*.egg" -o -name "*.whl" \) -path "*setuptools*" 2>/dev/null' || true
       - name: Trivy config scan (Dockerfiles, Compose)
         run: >
           docker run --rm -v "$PWD:/src:ro" "$TRIVY_IMAGE"
