@@ -142,22 +142,29 @@ synthetic text that reproduces the problem.
 
 ## Pipeline (GitHub Actions)
 
-`.github/workflows/ci.yml` runs on every push and pull request:
+`.github/workflows/ci.yml` runs on every pull request and on main. Each step is
+its own numbered job, so the Actions graph shows the whole path to go-live, and
+the run's summary page has a table with every step's result:
 
-1. **Tests**: backend, frontend (lint, build, browser), AI evals, Prometheus
-   rule check and a Gitleaks secret scan of the whole history.
-2. **Staging**: builds both images and runs `tests/test_compose_root.py`, which
-   starts the full app in Docker and runs `smoke.py` (real upload, delete, restart).
-3. **Security scan**: Trivy on both images and the Docker/Compose config, then a
-   ZAP baseline scan of a running staging copy. `deploy/security/zap-rules.tsv`
-   lists the findings that fail the build.
-4. **Release** (main only): pushes the tested images to GitHub Container Registry.
-5. **Live**: waits for approval in the `production` environment, then deploys
-   to the home server through a self-hosted runner labelled `home-server`.
+1. **Checks** (in parallel): Gitleaks secret scan, Semgrep code scan, backend
+   tests (including "user A can't see user B"), frontend lint/build/browser
+   tests, Prometheus rule check.
+2. **AI evals**: search quality, plus answer quality when `GEMINI_API_KEY` is set.
+3. **Build images**: built once, stored in GitHub Container Registry by commit.
+4. **Staging deploy and smoke test**: the whole app in Docker; real upload,
+   delete, restart and settings checks (`tests/test_compose_root.py` + `smoke.py`).
+5. **Image scan**: Trivy on both images and the Docker/Compose config.
+6. **Web scan**: ZAP baseline against a running staging copy
+   (`deploy/security/zap-rules.tsv` lists the findings that fail the build).
+7. **Code quality**: SonarQube on the home server; skipped until
+   `SONAR_HOST_URL` (variable) and `SONAR_TOKEN` (secret) are set.
+8. **Approval**: waits in the `production` environment for a reviewer (main only).
+9. **Go live**: deploys the exact tested images to the home server.
+10. **Health check**: the live app answers.
 
 One-time setup in the repository settings:
 
 - Environments → `production` → add hedobriggs as a required reviewer.
-- Secrets → `GEMINI_API_KEY` (optional) to run the answer-quality eval.
-- Variables → `HOME_SERVER_READY=true` once the home server runner is installed
-  and `/srv/apps/doclens/.env` exists. Until then step 5 is skipped.
+- Secret `GEMINI_API_KEY` (optional) for the answer-quality eval.
+- Variable `HOME_SERVER_READY=true` once the home server runner (label
+  `home-server`) and `/srv/apps/doclens/.env` exist. Until then steps 7-10 are skipped.

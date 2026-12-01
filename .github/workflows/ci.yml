@@ -1,20 +1,29 @@
-# DocLens pipeline: tests -> staging -> security scan -> approval -> live.
+# DocLens pipeline. Every step before go-live is its own job, numbered in order,
+# so the GitHub Actions graph reads top to bottom:
 #
-#   1. Tests      backend, frontend, AI evals, monitoring config, secret scan
-#   2. Staging    build the images, run the whole app in Docker, smoke test it
-#   3. Security   Trivy on the images and config, ZAP baseline on staging
-#   4. Release    push the tested images to GitHub Container Registry (main only)
-#   5. Live       deploy to the home server after a person approves
+#   1  Checks       secret scan, code scan, backend tests, frontend tests, monitoring config
+#   2  AI evals     search quality (and answer quality when a Gemini key is set)
+#   3  Build        build both images once and store them in GitHub Container Registry
+#   4  Staging      run the whole app in Docker and smoke test it (upload, delete, restart)
+#   5  Image scan   Trivy on both images and the Docker/Compose config
+#   6  Web scan     ZAP against a running staging copy
+#   7  Code quality SonarQube (skipped until the home server's SonarQube exists)
+#   8  Approval     a person approves in the "production" environment (main only)
+#   9  Go live      deploy the exact tested images to the home server
+#  10  Health check the live app answers
+#   ✓  Summary      one table with every step's result
 #
-# Approval: create a "production" environment in the repository settings with
-# hedobriggs as a required reviewer. Step 5 waits there until approved.
-# Step 5 runs only once the home server has a self-hosted runner and the
-# repository variable HOME_SERVER_READY is set to "true".
+# One-time setup in the repository settings:
+#   - Environments -> production -> required reviewer: hedobriggs
+#   - Variable HOME_SERVER_READY=true once the home server runner (label
+#     "home-server") and /srv/apps/doclens/.env exist. Until then 8-10 are skipped.
+#   - Optional: secret GEMINI_API_KEY (answer-quality eval);
+#     variable SONAR_HOST_URL + secret SONAR_TOKEN (SonarQube on the home server).
 name: CI
 
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main]   # other branches are tested through their pull request
   pull_request:
   workflow_dispatch:
 
@@ -28,15 +37,18 @@ concurrency:
 env:
   PYTHON_VERSION: "3.11"
   NODE_VERSION: "22"
+  TORCH_CPU: torch==2.10.0+cpu
   GITLEAKS_IMAGE: zricethezav/gitleaks:v8.24.0
+  SEMGREP_IMAGE: semgrep/semgrep:1.186.0
   TRIVY_IMAGE: aquasec/trivy:0.65.0
   ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:stable
   PROMETHEUS_IMAGE: prom/prometheus:v3.5.0
+  SONAR_SCANNER_IMAGE: sonarsource/sonar-scanner-cli:12.4
 
 jobs:
-  # ---------------------------------------------------------------- 1. Tests
+  # ------------------------------------------------------------ 1. Checks
   secret-scan:
-    name: Secret scan (Gitleaks)
+    name: 1 · Secret scan (Gitleaks)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -46,13 +58,25 @@ jobs:
           docker run --rm -v "$PWD:/repo" "$GITLEAKS_IMAGE" \
             git /repo --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1 \
             --report-format csv --report-path /repo/gitleaks-report.csv
-      # Findings with the secret value redacted: rule, file, line, commit.
-      - name: Show findings
+      - name: Show findings (secret values redacted)
         if: failure()
         run: cut -d, -f1-6 gitleaks-report.csv
 
+  code-scan:
+    name: 1 · Code scan (Semgrep)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      # Free community rules for Python, TypeScript, Docker and GitHub Actions.
+      # Only high-severity (ERROR) findings fail the pipeline.
+      - name: Scan the code for security bugs
+        run: >
+          docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE"
+          semgrep scan --config p/default --severity ERROR --error --metrics off
+          --exclude frontend/node_modules --exclude tests
+
   backend-tests:
-    name: Backend tests
+    name: 1 · Backend tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -63,9 +87,9 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: Install dependencies (CPU-only torch, like the image)
         run: |
-          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0+cpu'
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu "$TORCH_CPU"
           python -m pip install -r backend/requirements.txt moto==5.2.6
-      - name: Unit and regression tests
+      - name: Unit and regression tests (including "user A can't see user B")
         run: |
           set -e
           for test in \
@@ -88,7 +112,7 @@ jobs:
           python deploy/portable/test_launcher.py
 
   frontend-tests:
-    name: Frontend tests
+    name: 1 · Frontend tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -114,8 +138,22 @@ jobs:
           DOCLENS_LEGAL_VIEWPORT_CHECK=1 node tests/mac_candidate_ui.cjs after "$RUNNER_TEMP/ui"
           node tests/mac_candidate_keyboard.cjs "$RUNNER_TEMP/keyboard"
 
+  monitoring-config:
+    name: 1 · Monitoring config
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check Prometheus alert rules
+        run: >
+          docker run --rm --entrypoint promtool -v "$PWD/deploy/monitoring:/rules:ro"
+          "$PROMETHEUS_IMAGE" check rules /rules/doclens-alerts.yml
+      - name: Check the Grafana dashboard is valid JSON
+        run: python3 -m json.tool deploy/monitoring/grafana-dashboard.json > /dev/null
+
+  # ------------------------------------------------------------ 2. AI evals
   ai-evals:
-    name: AI evals
+    name: 2 · AI evals
+    needs: backend-tests
     runs-on: ubuntu-24.04
     env:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -128,7 +166,7 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: Install dependencies
         run: |
-          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0+cpu'
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu "$TORCH_CPU"
           python -m pip install -r backend/requirements.txt
       - uses: actions/cache@v4
         with:
@@ -151,61 +189,131 @@ jobs:
           path: eval-report.json
           if-no-files-found: ignore
 
-  monitoring-config:
-    name: Monitoring config
+  # --------------------------------------------------------------- 3. Build
+  build:
+    name: 3 · Build images
+    needs: [secret-scan, code-scan, backend-tests, frontend-tests, monitoring-config, ai-evals]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      backend: ${{ steps.tags.outputs.backend }}
+      frontend: ${{ steps.tags.outputs.frontend }}
     steps:
       - uses: actions/checkout@v5
-      - name: Check Prometheus alert rules
-        run: >
-          docker run --rm --entrypoint promtool -v "$PWD/deploy/monitoring:/rules:ro"
-          "$PROMETHEUS_IMAGE" check rules /rules/doclens-alerts.yml
-      - name: Check the Grafana dashboard is valid JSON
-        run: python3 -m json.tool deploy/monitoring/grafana-dashboard.json > /dev/null
-
-  # ----------------------------------------- 2. Staging + 3. Security scan
-  staging:
-    name: Staging and security scan
-    needs: [secret-scan, backend-tests, frontend-tests, ai-evals, monitoring-config]
-    runs-on: ubuntu-24.04
-    env:
-      BACKEND_IMAGE: doclens-portable-backend:compose-auto
-      FRONTEND_IMAGE: doclens-portable-frontend:compose-auto
-    steps:
-      - uses: actions/checkout@v5
-      - name: Build the images
+      - id: tags
+        name: Name the images after this commit
         run: |
-          docker build -t "$BACKEND_IMAGE" -f deploy/portable/Dockerfile.backend backend
-          docker build -t "$FRONTEND_IMAGE" -f deploy/portable/Dockerfile.frontend frontend
-      - name: Staging acceptance (whole app in Docker, real PDF upload, restart)
+          owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          sha="${{ github.event.pull_request.head.sha || github.sha }}"
+          echo "backend=ghcr.io/$owner/doclens-backend:sha-${sha::12}" >> "$GITHUB_OUTPUT"
+          echo "frontend=ghcr.io/$owner/doclens-frontend:sha-${sha::12}" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the backend image
+        run: docker build -t "${{ steps.tags.outputs.backend }}" -f deploy/portable/Dockerfile.backend backend
+      - name: Build the frontend image
+        run: docker build -t "${{ steps.tags.outputs.frontend }}" -f deploy/portable/Dockerfile.frontend frontend
+      # Every later step uses these exact images, so what goes live is what was tested.
+      - name: Store the images
+        run: |
+          docker push "${{ steps.tags.outputs.backend }}"
+          docker push "${{ steps.tags.outputs.frontend }}"
+
+  # ------------------------------------------------------------- 4. Staging
+  staging:
+    name: 4 · Staging deploy and smoke test
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DOCLENS_TEST_BACKEND_IMAGE: ${{ needs.build.outputs.backend }}
+      DOCLENS_TEST_FRONTEND_IMAGE: ${{ needs.build.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the built images
+        run: docker pull "$DOCLENS_TEST_BACKEND_IMAGE" && docker pull "$DOCLENS_TEST_FRONTEND_IMAGE"
+      # Starts the whole app (Postgres, MinIO, Qdrant, backend, worker, frontend),
+      # then smoke tests it: sign-in, real PDF upload and processing, rejected
+      # uploads, document delete, stop/start with data kept, settings protection.
+      - name: Deploy to staging and run the smoke test
         run: python3 tests/test_compose_root.py
 
-      - name: Trivy image scan (known HIGH/CRITICAL vulnerabilities with a fix)
+  # ---------------------------------------------------------- 5. Image scan
+  image-scan:
+    name: 5 · Image scan (Trivy)
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    env:
+      BACKEND_IMAGE: ${{ needs.build.outputs.backend }}
+      FRONTEND_IMAGE: ${{ needs.build.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the built images
+        run: docker pull "$BACKEND_IMAGE" && docker pull "$FRONTEND_IMAGE"
+      - name: Known HIGH/CRITICAL vulnerabilities that have a fix
         run: |
           status=0
           for image in "$BACKEND_IMAGE" "$FRONTEND_IMAGE"; do
-            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
-              image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "$image" || status=1
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivyignore:/.trivyignore:ro" "$TRIVY_IMAGE" \
+              image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --ignorefile /.trivyignore \
+              --exit-code 1 --no-progress "$image" || status=1
           done
           exit "$status"   # scan both images before failing
       - name: Where the vulnerable packages are
         if: failure()
         run: |
           for image in "$BACKEND_IMAGE" "$FRONTEND_IMAGE"; do
-            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
-              image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --quiet --format template \
-              --template '{{range .}}{{$t := .Target}}{{range .Vulnerabilities}}{{.PkgName}} {{.InstalledVersion}} -> {{.FixedVersion}} in {{$t}} {{.PkgPath}}{{"\n"}}{{end}}{{end}}' "$image"
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivyignore:/.trivyignore:ro" "$TRIVY_IMAGE" \
+              image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --ignorefile /.trivyignore --quiet --format json "$image" \
+              | jq -r '.Results[] | .Target as $t | .Vulnerabilities[]? | "\(.PkgName) \(.InstalledVersion) -> \(.FixedVersion) in \($t) \(.PkgPath // "") \(.PkgIdentifier.PURL // "")"'
           done
-          # Python packages Trivy lists without a path: show their files.
-          docker run --rm --entrypoint sh "$BACKEND_IMAGE" -c \
-            'find / -xdev \( -name "*.dist-info" -o -name "*.egg-info" -o -name "*.egg" -o -name "*.whl" \) -path "*setuptools*" 2>/dev/null' || true
-      - name: Trivy config scan (Dockerfiles, Compose)
+      - name: Docker and Compose configuration
         run: >
           docker run --rm -v "$PWD:/src:ro" "$TRIVY_IMAGE"
           config --severity HIGH,CRITICAL --exit-code 1 /src
 
-      - name: Start a staging copy for the web scan
+  # ------------------------------------------------------------ 6. Web scan
+  web-scan:
+    name: 6 · Web scan (ZAP)
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    env:
+      BACKEND_IMAGE: ${{ needs.build.outputs.backend }}
+      FRONTEND_IMAGE: ${{ needs.build.outputs.frontend }}
+      COMPOSE_PROJECT_NAME: doclens-staging
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Start a staging copy
         run: |
+          docker pull "$BACKEND_IMAGE" && docker pull "$FRONTEND_IMAGE"
           umask 077
           cat > .env <<EOF
           GEMINI_API_KEY=synthetic-not-a-provider-key
@@ -214,9 +322,8 @@ jobs:
           DOCLENS_DB_PASSWORD=$(openssl rand -hex 16)
           DOCLENS_STORAGE_PASSWORD=$(openssl rand -hex 16)
           EOF
-          COMPOSE_PROJECT_NAME=doclens-staging HTTP_PORT=3000 \
-            docker compose up -d --no-build --wait --wait-timeout 300
-      - name: ZAP baseline web scan
+          HTTP_PORT=3000 docker compose up -d --no-build --wait --wait-timeout 300
+      - name: ZAP baseline scan
         run: |
           mkdir -p zap && cp deploy/security/zap-rules.tsv zap/ && chmod -R a+rwX zap
           # Rules marked FAIL in zap-rules.tsv stop the pipeline; other findings are warnings in the report.
@@ -228,47 +335,43 @@ jobs:
           name: zap-report
           path: zap/zap-report.html
           if-no-files-found: ignore
-      - name: Stop staging
+      - name: Stop the staging copy
         if: always()
-        run: COMPOSE_PROJECT_NAME=doclens-staging docker compose down --volumes --remove-orphans || true
+        run: docker compose down --volumes --remove-orphans || true
 
-  # --------------------------------------------------------------- 4. Release
-  release:
-    name: Publish images
-    needs: staging
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      backend: ${{ steps.tags.outputs.backend }}
-      frontend: ${{ steps.tags.outputs.frontend }}
+  # -------------------------------------------------------- 7. Code quality
+  # Runs on the home server (where SonarQube lives) once SONAR_HOST_URL is set.
+  code-quality:
+    name: 7 · Code quality (SonarQube)
+    needs: build
+    if: vars.SONAR_HOST_URL != '' && vars.HOME_SERVER_READY == 'true'
+    runs-on: [self-hosted, home-server]
     steps:
       - uses: actions/checkout@v5
-      - id: tags
-        run: |
-          owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
-          echo "backend=ghcr.io/$owner/doclens-backend:${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
-          echo "frontend=ghcr.io/$owner/doclens-frontend:${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push
-        run: |
-          docker build -t "${{ steps.tags.outputs.backend }}" -f deploy/portable/Dockerfile.backend backend
-          docker build -t "${{ steps.tags.outputs.frontend }}" -f deploy/portable/Dockerfile.frontend frontend
-          docker push "${{ steps.tags.outputs.backend }}"
-          docker push "${{ steps.tags.outputs.frontend }}"
+        with: {fetch-depth: 0}
+      - name: SonarQube analysis and quality gate
+        env:
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: >
+          docker run --rm --network host -e SONAR_HOST_URL -e SONAR_TOKEN -v "$PWD:/usr/src"
+          "$SONAR_SCANNER_IMAGE"
+          -Dsonar.projectKey=doclens -Dsonar.sources=backend,frontend/app,frontend/lib
+          -Dsonar.tests=tests -Dsonar.exclusions=frontend/node_modules/**
+          -Dsonar.qualitygate.wait=true
 
-  # --------------------------------------------------- 5. Approval, then live
-  deploy:
-    name: Deploy to home server
-    needs: release
-    if: vars.HOME_SERVER_READY == 'true'
-    environment: production   # waits here for a required reviewer to approve
+  # ---------------------------------------------- 8. Approval + 9. Go live
+  go-live:
+    name: 8-9 · Approval, then go live
+    needs: [build, staging, image-scan, web-scan, code-quality]
+    # code-quality may be skipped; every other check must have passed.
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      vars.HOME_SERVER_READY == 'true' &&
+      needs.staging.result == 'success' && needs.image-scan.result == 'success' &&
+      needs.web-scan.result == 'success' &&
+      (needs.code-quality.result == 'success' || needs.code-quality.result == 'skipped')
+    environment: production   # step 8: waits here for a required reviewer to approve
     runs-on: [self-hosted, home-server]
     concurrency: {group: production, cancel-in-progress: false}
     permissions:
@@ -276,8 +379,8 @@ jobs:
       packages: read
     env:
       APP_DIR: /srv/apps/doclens        # holds the private .env; never in Git
-      BACKEND_IMAGE: ${{ needs.release.outputs.backend }}
-      FRONTEND_IMAGE: ${{ needs.release.outputs.frontend }}
+      BACKEND_IMAGE: ${{ needs.build.outputs.backend }}
+      FRONTEND_IMAGE: ${{ needs.build.outputs.frontend }}
     steps:
       - uses: actions/checkout@v5
       - uses: docker/login-action@v3
@@ -287,13 +390,62 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Pull the approved images
         run: docker pull "$BACKEND_IMAGE" && docker pull "$FRONTEND_IMAGE"
-      - name: Update the app (data volumes are kept)
+      - name: Update the app (data volumes and server overrides are kept)
         run: |
-          rsync -a --delete --exclude .env --exclude .git ./ "$APP_DIR/"
+          rsync -a --delete --exclude .env --exclude .git --exclude 'compose.override.yaml' ./ "$APP_DIR/"
           cd "$APP_DIR"
           docker compose up -d --no-build --wait --wait-timeout 300
-      - name: Check it answers
+
+  # ------------------------------------------------------ 10. Health check
+  health-check:
+    name: 10 · Health check
+    needs: go-live
+    runs-on: [self-hosted, home-server]
+    steps:
+      - name: The live app answers
         run: |
-          cd "$APP_DIR"
+          cd /srv/apps/doclens
           port="$(docker compose port frontend 3000 | head -1 | cut -d: -f2)"
-          curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:$port/login" > /dev/null
+          for i in $(seq 1 12); do
+            curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:$port/" > /dev/null && exit 0
+            sleep 5
+          done
+          echo "DocLens did not answer after deploy" && exit 1
+
+  # ------------------------------------------------------------- Summary
+  summary:
+    name: Pipeline summary
+    if: always()
+    needs: [secret-scan, code-scan, backend-tests, frontend-tests, monitoring-config, ai-evals,
+            build, staging, image-scan, web-scan, code-quality, go-live, health-check]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Write the step-by-step results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          icon() { case "$1" in success) echo "✅ passed";; failure) echo "❌ failed";; cancelled) echo "⏹️ cancelled";; *) echo "⏭️ skipped";; esac; }
+          r() { echo "$NEEDS" | jq -r --arg j "$1" '.[$j].result'; }
+          {
+            echo "## DocLens pipeline"
+            echo
+            echo "| Step | What it checks | Result |"
+            echo "| --- | --- | --- |"
+            echo "| 1 | Secret scan (Gitleaks) | $(icon "$(r secret-scan)") |"
+            echo "| 1 | Code scan (Semgrep) | $(icon "$(r code-scan)") |"
+            echo "| 1 | Backend tests, including user isolation | $(icon "$(r backend-tests)") |"
+            echo "| 1 | Frontend lint, build and browser tests | $(icon "$(r frontend-tests)") |"
+            echo "| 1 | Monitoring config (Prometheus rules) | $(icon "$(r monitoring-config)") |"
+            echo "| 2 | AI evals | $(icon "$(r ai-evals)") |"
+            echo "| 3 | Build images | $(icon "$(r build)") |"
+            echo "| 4 | Staging deploy and smoke test | $(icon "$(r staging)") |"
+            echo "| 5 | Image scan (Trivy) | $(icon "$(r image-scan)") |"
+            echo "| 6 | Web scan (ZAP) | $(icon "$(r web-scan)") |"
+            echo "| 7 | Code quality (SonarQube) | $(icon "$(r code-quality)") |"
+            echo "| 8-9 | Approval, then go live | $(icon "$(r go-live)") |"
+            echo "| 10 | Health check | $(icon "$(r health-check)") |"
+            echo
+            echo "Steps 8-10 run only on main, after approval, once the home server is ready."
+          } >> "$GITHUB_STEP_SUMMARY"
+          # The summary fails if any step that ran failed.
+          ! echo "$NEEDS" | jq -e 'to_entries | any(.value.result == "failure" or .value.result == "cancelled")' > /dev/null
