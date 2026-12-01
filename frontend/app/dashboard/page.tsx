@@ -160,7 +160,7 @@ export default function Dashboard() {
     uploadAbortRef.current = controller;
     let timedOut = false;
     // Covers the file transfer only; processing continues in the background.
-    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 360000);
+    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 290000);
 
     try {
       const formData = new FormData();

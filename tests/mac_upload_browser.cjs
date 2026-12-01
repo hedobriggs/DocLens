@@ -76,8 +76,8 @@ async function waitReady(origin){for(let i=0;i<200;i++){if(child.exitCode!==null
   }
   ui='hang';await input.setInputFiles(file);await expect(page.getByRole('button',{name:'Uploading...',exact:true})).toBeDisabled();
   await page.getByRole('button',{name:'Cancel upload',exact:true}).click();await expect(page.getByText(/Upload cancelled/)).toBeVisible();await expect(page.getByRole('button',{name:'+ Upload PDF',exact:true})).toBeEnabled();cases.push('cancel');
-  await input.setInputFiles(file);await expect(page.getByRole('button',{name:'Uploading...',exact:true})).toBeDisabled();await page.clock.fastForward(360001);
-  await expect(page.getByText(/Upload timed out/)).toBeVisible();await expect(page.getByRole('button',{name:'+ Upload PDF',exact:true})).toBeEnabled();cases.push('360-second browser transfer deadline, virtual clock');
+  await input.setInputFiles(file);await expect(page.getByRole('button',{name:'Uploading...',exact:true})).toBeDisabled();await page.clock.fastForward(290001);
+  await expect(page.getByText(/Upload timed out/)).toBeVisible();await expect(page.getByRole('button',{name:'+ Upload PDF',exact:true})).toBeEnabled();cases.push('290-second browser transfer deadline, virtual clock');
   const previous=calls;const tooLarge=path.join(out,'too-large.pdf');fs.writeFileSync(tooLarge,Buffer.alloc(100*1024*1024+1));await input.setInputFiles(tooLarge);fs.rmSync(tooLarge);
   await expect(page.getByText('PDF must contain 1 byte to 100 MiB.',{exact:true})).toBeVisible();if(calls!==previous)throw new Error('Oversize file was transmitted');cases.push('client size limit');
   await page.evaluate(()=>{window.savedFormData=window.FormData;window.FormData=class{constructor(){throw new Error('synthetic FormData failure')}};});
@@ -95,7 +95,7 @@ async function waitReady(origin){for(let i=0;i<200;i++){if(child.exitCode!==null
   await sleep(300);controller.abort();await pending;for(let i=0;i<30&&!closed;i++)await sleep(100);if(!closed)throw new Error('Gateway did not close upstream on disconnect');results.gateway_disconnect_closed_upstream=true;
   behavior='trickle';const timeoutForm=new FormData();timeoutForm.append('file',new Blob(['synthetic'],{type:'application/pdf'}),'timeout.pdf');
   const began=performance.now();const timeoutResponse=await fetch(origin+'/api/documents/process',{method:'POST',headers:{Cookie:cookie},body:timeoutForm});const timeoutBody=await timeoutResponse.json();const seconds=(performance.now()-began)/1000;
-  if(timeoutResponse.status!==504||seconds<329||seconds>335)throw new Error('Absolute deadline failed '+seconds+' '+timeoutResponse.status);
+  if(timeoutResponse.status!==504||seconds<269||seconds>275)throw new Error('Absolute deadline failed '+seconds+' '+timeoutResponse.status);
   results.gateway_absolute_deadline={seconds,status:timeoutResponse.status,detail:timeoutBody.detail,trickle_interval_ms:200};
  }
  fs.writeFileSync(path.join(out,'results.json'),JSON.stringify(results,null,2)+'\n');console.log(JSON.stringify(results));

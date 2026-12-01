@@ -8,7 +8,8 @@ export const runtime = "nodejs";
 const MAX_UPLOAD_MB = 100;
 const MAX_BODY = MAX_UPLOAD_MB * 1024 * 1024 + 65536;
 // Transfer only: the backend stores and queues the file, then answers at once.
-const DEADLINE_MS = 330000;
+// Under five minutes: common HTTP clients stop waiting for response headers at 300 s.
+const DEADLINE_MS = 270000;
 class UploadFailure extends Error {
   constructor(public status: number, message: string) { super(message); }
 }

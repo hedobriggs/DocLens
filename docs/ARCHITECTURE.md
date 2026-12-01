@@ -31,8 +31,8 @@ Default limits are 100 MiB, 2,000 pages, 10 million extracted characters (100,00
 per page), 15,000 passages and 30 minutes of processing per document. They are set
 by `DOCLENS_MAX_UPLOAD_MB`, `DOCLENS_MAX_PAGES`, `DOCLENS_MAX_TEXT_CHARACTERS`,
 `DOCLENS_MAX_CHUNKS` and `DOCLENS_PROCESSING_SECONDS` (the frontend shows 100 MiB and
-2,000 pages; change both together). The file transfer itself is bounded to 300
-seconds in the backend, 330 in the gateway and 360 in the browser. A failed job
+2,000 pages; change both together). The file transfer itself is bounded to 240
+seconds in the backend, 270 in the gateway and 290 in the browser. A failed job
 keeps any earlier indexed version of that document and shows the reason in the list.
 
 Replacement stages a complete new revision and then changes a publication pointer.

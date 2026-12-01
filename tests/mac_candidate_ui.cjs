@@ -41,6 +41,8 @@ fs.mkdirSync(path.join(out,'screenshots'),{recursive:true});let child,browser,re
  const keyboard=[];
  await page.keyboard.press('Tab');await expect(page.getByRole('button',{name:'Log out',exact:true})).toBeFocused();keyboard.push('Tab reaches Log out');
  await page.keyboard.press('Tab');await expect(page.locator('summary').filter({hasText:'Text processing limits'})).toBeFocused();await page.keyboard.press('Tab');await expect(page.getByRole('button',{name:'+ Upload PDF',exact:true})).toBeFocused();keyboard.push('Tab traverses limits disclosure to Upload');
+ // The outline colour animates in (CSS transition); measure the settled ring.
+ await expect.poll(()=>page.evaluate(()=>getComputedStyle(document.activeElement).outlineColor)).toBe('rgb(240, 217, 157)');
  const focus=await page.evaluate(()=>{const s=getComputedStyle(document.activeElement);return {style:s.outlineStyle,width:s.outlineWidth,color:s.outlineColor}});
  await shot('keyboard-focus');await measure('keyboard-focus');await expect(page.getByRole('button',{name:'+ Upload PDF',exact:true})).toBeFocused();const chooser=page.waitForEvent('filechooser');await page.keyboard.press('Enter');await (await chooser).setFiles([]);keyboard.push('Enter opens file chooser after hydration');
  const input=page.locator('input[type=file]'),file={name:'synthetic-contract.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF controlled browser fixture')};
