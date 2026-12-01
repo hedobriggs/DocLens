@@ -45,7 +45,7 @@
     "frontend/lib/oidc.ts": "8c5eb001e4a8d511346166d8515e77b40176642945217e130432acd37a74afeb",
     "frontend/lib/rate-limit.ts": "72b8cecbda9cbe50afda3c38a2b5a9b4fb11f2bac2fee0d065274bc190569a47",
     "frontend/next.config.ts": "dee187b9de6228483435a979c26fab122e720f9cf5e81e049866797c09eb15dd",
-    "frontend/package-lock.json": "a9df354e625b91f84b6a949a7b523b4450861728a2ef1d3c951bdf0bf4c9ade2",
+    "frontend/package-lock.json": "1f588598685da4442740cb901d036681848cfc7cf377ab873dec046c64a94af3",
     "frontend/package.json": "d8a019cfc607de9f36c628b493d93c7cbebd7c2d87b41c3bb3008fa73a1d1e1d",
     "frontend/postcss.config.mjs": "dfac7ac2d86d326a0e5adb024e7943c181393ed17a5fcb8f0315b24c7da6ddde",
     "frontend/tsconfig.json": "be18523b23b78b6e1a876ddd107d330f0168bddf09d751b57e0b5edce69c66f3"
