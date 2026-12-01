@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { request as httpRequest } from "node:http";
 import { once } from "node:events";
 import { SESSION_COOKIE, USER_HEADER, verifySession } from "../../../../lib/auth";
+import { backendUrl } from "../../../../lib/backend";
 export const runtime = "nodejs";
 // Keep in step with DOCLENS_MAX_UPLOAD_MB on the backend (default 100).
 const MAX_UPLOAD_MB = 100;
@@ -41,7 +42,7 @@ export async function POST(request: NextRequest) {
       };
       const headers: Record<string, string> = { "Content-Type": contentType, "X-DocLens-Internal-Key": secret, [USER_HEADER]: userId };
       if (length !== null) headers["Content-Length"] = length;
-      const upstream = httpRequest("http://backend:8000/documents/process", { method: "POST", headers }, response => {
+      const upstream = httpRequest(backendUrl("/documents/process"), { method: "POST", headers }, response => {
         const chunks: Buffer[] = [];
         let size = 0;
         response.on("data", (chunk: Buffer) => {
