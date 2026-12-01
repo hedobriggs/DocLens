@@ -26,6 +26,7 @@ backend/.venv/bin/python tests/test_mac_document_coverage.py
 backend/.venv/bin/python tests/test_mac_publication_server.py
 backend/.venv/bin/python tests/test_user_isolation.py
 backend/.venv/bin/python tests/test_data_controls.py
+backend/.venv/bin/python tests/test_generation.py
 backend/.venv/bin/python tests/test_object_store.py   # needs: pip install moto
 ```
 

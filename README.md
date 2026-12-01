@@ -9,7 +9,7 @@ citations. DocLens runs a Next.js frontend, a Python API and Qdrant using Docker
 ## Repository
 
 - `frontend/` — login, document upload and question workspace.
-- `backend/` — bounded PDF processing, retrieval, Gemini answers and citations.
+- `backend/` — bounded PDF processing, retrieval, AI answers (Gemini, a local Ollama model or Claude on Bedrock) with retries, and citations.
 - `deploy/portable/` — the single supported Docker package and synthetic smoke test.
 - `tests/` — upload/recovery, coverage, browser and publication regressions.
 - `docs/` — architecture, test instructions and the current cleanup review.
@@ -18,7 +18,7 @@ The legal-workspace UI and reviewed complete-document answer path are included.
 Uploads are limited to **100 MiB / 2,000 pages** by default and are processed in
 the background with a progress bar (Postgres queue, MinIO file storage, worker
 container). Scanned PDFs require OCR, which is not provided.
-Questions and retrieved text are sent to Google Gemini. Verify generated answers
+Questions and retrieved text are sent to the chosen AI provider (Google Gemini by default). Verify generated answers
 against your original documents; keep source PDFs outside the vector index.
 
 ## Start and stop
