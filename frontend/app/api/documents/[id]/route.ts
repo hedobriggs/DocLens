@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, USER_HEADER, verifySession } from "../../../../lib/auth";
+import { backendUrl } from "../../../../lib/backend";
 
 export const runtime = "nodejs";
 
@@ -19,7 +20,7 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext<"/a
     return NextResponse.json({ detail: "Document not found." }, { status: 404 });
   }
   try {
-    const response = await fetch(`http://backend:8000/documents/${id}`, {
+    const response = await fetch(backendUrl(`/documents/${id}`), {
       method: "DELETE",
       headers: { "X-DocLens-Internal-Key": secret, [USER_HEADER]: userId },
       cache: "no-store",

@@ -8,6 +8,7 @@ import {
   verifyCredentials,
 } from "../../../../lib/auth";
 import { clientAddress, LoginLimiter } from "../../../../lib/rate-limit";
+import { backendUrl } from "../../../../lib/backend";
 
 export const runtime = "nodejs";
 
@@ -43,7 +44,7 @@ export async function POST(request: NextRequest) {
     if (valid) limiter.succeeded(address, body.email);
     else limiter.failed(address, body.email);
     try {
-  await fetch("http://backend:8000/internal/auth-event", {
+  await fetch(backendUrl("/internal/auth-event"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

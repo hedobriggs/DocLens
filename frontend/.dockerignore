@@ -36,6 +36,7 @@
 !lib/
 !lib/auth.ts
 !lib/authentik.ts
+!lib/backend.ts
 !lib/oidc.ts
 !lib/rate-limit.ts
 !next.config.ts

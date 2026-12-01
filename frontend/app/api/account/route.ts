@@ -7,6 +7,7 @@ import {
   sessionUser,
 } from "../../../lib/auth";
 import { deleteSignInAccount } from "../../../lib/authentik";
+import { backendUrl } from "../../../lib/backend";
 
 export const runtime = "nodejs";
 
@@ -23,7 +24,7 @@ export async function DELETE() {
     return NextResponse.json({ detail: "Server authentication is not configured." }, { status: 503 });
   }
   try {
-    const response = await fetch("http://backend:8000/account", {
+    const response = await fetch(backendUrl("/account"), {
       method: "DELETE",
       headers: { "X-DocLens-Internal-Key": secret, [USER_HEADER]: userId },
       cache: "no-store",
