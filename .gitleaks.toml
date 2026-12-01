@@ -1,0 +1,10 @@
+# Gitleaks settings for the CI secret scan.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Known false positives"
+paths = [
+  # SHA-256 hashes of source files (the release manifest), not secrets.
+  '''^deploy/portable/application-manifest\.json$''',
+]
