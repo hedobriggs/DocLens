@@ -15,9 +15,11 @@ try:
     values = json.loads(Path('/config/backend/settings.json').read_text())
     for key in ['DOCLENS_SESSION_SECRET', 'GEMINI_API_KEY']:
         value = values[key]
-        if not isinstance(value, str) or not value:
+        # The Gemini key is empty when another provider (e.g. Ollama) writes the answers.
+        if not isinstance(value, str) or (not value and key != 'GEMINI_API_KEY'):
             raise ValueError('Incomplete backend configuration')
-        os.environ[key] = value
+        if value:
+            os.environ[key] = value
 except Exception as error:
     print('DocLens backend configuration failed (' + type(error).__name__ + '); preserve settings and volumes', file=sys.stderr)
     sys.exit(1)

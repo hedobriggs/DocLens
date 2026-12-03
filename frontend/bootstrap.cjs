@@ -20,11 +20,15 @@ function inputConfig(text) {
     }
     values[key]=value;
   }
-  const email=values.DOCLENS_ADMIN_EMAIL, password=values.DOCLENS_ADMIN_PASSWORD, key=values.GEMINI_API_KEY;
+  const email=values.DOCLENS_ADMIN_EMAIL, password=values.DOCLENS_ADMIN_PASSWORD;
+  // A Gemini key is needed only when Gemini writes the answers (the default provider).
+  const gemini=(values.LLM_PROVIDER||'gemini').trim().toLowerCase()==='gemini';
+  let key=values.GEMINI_API_KEY||'';
+  if (!gemini && /^replace-with/i.test(key)) key='';
   if (!email || !email.includes('@') || email.endsWith('.example') || !password ||
       Array.from(password).length<12 || Buffer.byteLength(password)>72 ||
-      !key || [email,password,key].some(v=>/[\r\n\0]/.test(v)||/^replace-with/i.test(v))) {
-    throw Error('Set a real admin email, password (12+ characters, at most 72 UTF-8 bytes), and Gemini key in the private .env file');
+      (gemini && !key) || [email,password,key].some(v=>/[\r\n\0]/.test(v)||/^replace-with/i.test(v))) {
+    throw Error('Set a real admin email, password (12+ characters, at most 72 UTF-8 bytes), and Gemini key (unless LLM_PROVIDER is ollama or bedrock) in the private .env file');
   }
   return {email,password,key};
 }

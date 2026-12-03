@@ -49,7 +49,8 @@ private settings and cloud HTTPS requirements.
 ## Release status
 
 This is a **release candidate**, not approval to deploy or replace an existing
-installation. Linux amd64 Docker is the packaging target. Physical Intel Mac,
+installation. Linux amd64 Docker is the packaging target; Linux arm64 also builds and
+is used for the Oracle Cloud demo VM ([`deploy/oracle/README.md`](deploy/oracle/README.md)). Physical Intel Mac,
 Safari, VoiceOver and whole-stack resource limits on an 8 GB Mac remain unverified.
 The default product is this PDF upload-and-question application. The earlier
 workspace/job/migration implementation is preserved on

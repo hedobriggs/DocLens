@@ -31,7 +31,7 @@ x-frontend-build: &frontend-build
 services:
   setup:
     image: ${FRONTEND_IMAGE:-doclens-portable-frontend:compose-auto}
-    platform: linux/amd64
+    platform: ${DOCLENS_PLATFORM:-linux/amd64}
     pull_policy: build
     build: *frontend-build
     user: "0:0"

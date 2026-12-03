@@ -2,7 +2,7 @@
   "application_commit": "3a07c4d4fb1d4a395e4b483ae25ea09bf3e53c2d",
   "note": "Core application base plus legal UI, DocLens metadata and automatic startup helpers; exact build inputs are verified below.",
   "sha256": {
-    "backend/backend_start.py": "14739edf2981d240156151ad934088d6b0b7a0317fe45f9e06419f045455117f",
+    "backend/backend_start.py": "de7c3b4ce11571bfb76b314763fc1f9b1d2aca4fcbd26a496c1913e2be7bffa0",
     "backend/chunking.py": "e5424fcef308803e5f50952a816c4c01548fa33369e353c980c3ae890de380f9",
     "backend/data_controls.py": "db7947baf48b865716fe4b06630ddee9aab7a7e9380aea008ed9575a1339ac11",
     "backend/database.py": "e19367166d22ef7611e8286b3bd6fb473a5bddccfe77e393314b349eb10121a1",
@@ -37,7 +37,7 @@
     "frontend/app/login-form.tsx": "e9dc5dbbb0136f747ac0ffcc29023af78c164e9fd47b1de371b5c5039c0375ff",
     "frontend/app/page.tsx": "eccdac5d47b231e862c675b21077088dfdfab8a59a3ce2fb11f811f2363e7cb6",
     "frontend/app/privacy/page.tsx": "69459e5cae3308e4570e1b27303f0aa4f1484054b51b3a4a994b06e9bcba30c3",
-    "frontend/bootstrap.cjs": "b6b9865ec63d711309349d690344a0a66835181fbd0f86fccbb686c75aa80dbd",
+    "frontend/bootstrap.cjs": "f572f687ef9084f2765ef681efd1bbd7544128b96d0d5daa20bcfcc2804da666",
     "frontend/eslint.config.mjs": "870f1adccecf3051cbcd9fd307cef51d7633cf510979c181a81f4b1797273493",
     "frontend/lib/auth.ts": "053b5c549b15dbb2c625389ed500838d9335ce9b20200ff845adf7f1b3980ca0",
     "frontend/lib/authentik.ts": "f9ee3ae7f1cc3eb53e00411d97a3241250dad6a0d45d1c084c27484505f50398",

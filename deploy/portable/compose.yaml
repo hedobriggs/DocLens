@@ -2,7 +2,7 @@
 services:
   qdrant:
     image: qdrant/qdrant:v1.15.5@sha256:0fb8897412abc81d1c0430a899b9a81eb8328aa634e7242d1bc804c1fe8fe863
-    platform: linux/amd64
+    platform: ${DOCLENS_PLATFORM:-linux/amd64}
     volumes:
       - index:/qdrant/storage
       - snapshots:/qdrant/snapshots
@@ -10,7 +10,7 @@ services:
     restart: unless-stopped
   backend:
     image: ${BACKEND_IMAGE:-doclens-portable-backend:doclens-release}
-    platform: linux/amd64
+    platform: ${DOCLENS_PLATFORM:-linux/amd64}
     build:
       context: ../../backend
       dockerfile: ../deploy/portable/Dockerfile.backend
@@ -35,7 +35,7 @@ services:
       retries: 6
   frontend:
     image: ${FRONTEND_IMAGE:-doclens-portable-frontend:doclens-release}
-    platform: linux/amd64
+    platform: ${DOCLENS_PLATFORM:-linux/amd64}
     build:
       context: ../../frontend
       dockerfile: ../deploy/portable/Dockerfile.frontend
