@@ -38,7 +38,7 @@ def main():
             dockerfile = dockerfiles / ('Dockerfile.' + service)
             shutil.copyfile(HERE / dockerfile.name, dockerfile)
             tag = os.environ.get(service.upper() + '_IMAGE', 'doclens-portable-' + service + ':doclens-release')
-            command = ['docker', 'build', '--platform', 'linux/amd64', '-f', str(dockerfile), '-t', tag]
+            command = ['docker', 'build', '--platform', os.environ.get('DOCLENS_PLATFORM') or 'linux/amd64', '-f', str(dockerfile), '-t', tag]
             if trust:
                 command += ['--secret', 'id=build_ca,src=' + str(Path(trust).resolve())]
             subprocess.run(command + [str(context / service)], check=True)

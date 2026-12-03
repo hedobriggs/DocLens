@@ -1,7 +1,8 @@
 # Run DocLens with Docker Compose
 
 Fresh installations need **Docker Desktop/Engine with Compose 2.30+** and a clean
-checkout. Target: Linux amd64, including Intel Docker Desktop. Host Python, Node
+checkout. Target: Linux amd64, including Intel Docker Desktop (set
+`DOCLENS_PLATFORM=linux/arm64` in `.env` for Arm hosts; Oracle demo: `deploy/oracle/README.md`). Host Python, Node
 and manual build/configuration scripts are **not required** for this workflow.
 Physical Mac, Safari/VoiceOver and whole-stack operation on an 8 GB Mac remain
 unverified; stop if memory/swap/disk headroom is insufficient or uncertain.

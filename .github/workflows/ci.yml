@@ -4,6 +4,7 @@
 #   1  Checks       secret scan, code scan, backend tests, frontend tests, monitoring config
 #   2  AI evals     search quality (and answer quality when a Gemini key is set)
 #   3  Build        build both images once and store them in GitHub Container Registry
+#   3b Arm64        build and smoke test on Arm, plus a local Ollama answer (Oracle demo)
 #   4  Staging      run the whole app in Docker and smoke test it (upload, delete, restart)
 #   5  Image scan   Trivy on both images and the Docker/Compose config
 #   6  Web scan     ZAP against a running staging copy
@@ -226,6 +227,44 @@ jobs:
           docker push "${{ steps.tags.outputs.backend }}"
           docker push "${{ steps.tags.outputs.frontend }}"
 
+  # ------------------------------------------- 3b. Arm64 (Oracle demo VM)
+  # The Oracle Cloud Always Free demo runs on Ampere (linux/arm64). This builds both
+  # images natively on an Arm runner, runs the same staging smoke test on them, and
+  # asks a real local Ollama model one question through DocLens's answer code.
+  arm64:
+    name: 3b · Arm64 build and smoke test (Oracle demo)
+    needs: [backend-tests, frontend-tests]
+    runs-on: ubuntu-24.04-arm
+    env:
+      DOCLENS_PLATFORM: linux/arm64
+      OLLAMA_IMAGE: ollama/ollama:0.40.19
+      OLLAMA_MODEL: llama3.2:3b
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the backend image (arm64)
+        run: docker build --platform linux/arm64 -t doclens-portable-backend:compose-auto -f deploy/portable/Dockerfile.backend backend
+      - name: Build the frontend image (arm64)
+        run: docker build --platform linux/arm64 -t doclens-portable-frontend:compose-auto -f deploy/portable/Dockerfile.frontend frontend
+      - name: Check the Oracle compose file
+        run: |
+          printf 'DOCLENS_DB_PASSWORD=x\nDOCLENS_STORAGE_PASSWORD=y\n' > .env
+          COMPOSE_PROFILES=tunnel,monitoring,caddy docker compose -f compose.yaml -f deploy/oracle/compose.oracle.yaml config --quiet
+          rm .env
+      - name: Staging deploy and smoke test on arm64
+        run: python3 tests/test_compose_root.py
+      - name: Cited answer from a local Ollama model on arm64
+        run: |
+          docker network create llm
+          docker run -d --name ollama --network llm -e OLLAMA_CONTEXT_LENGTH=4096 "$OLLAMA_IMAGE"
+          for i in $(seq 1 30); do docker exec ollama ollama list > /dev/null 2>&1 && break; sleep 2; done
+          docker exec ollama ollama pull "$OLLAMA_MODEL"
+          docker run --rm -i --network llm --entrypoint python \
+            -e OLLAMA_URL=http://ollama:11434 -e OLLAMA_MODEL -e LLM_TIMEOUT_SECONDS=300 \
+            doclens-portable-backend:compose-auto - < tests/oracle_ollama_smoke.py
+      - name: Stop Ollama
+        if: always()
+        run: docker rm -f ollama || true
+
   # ------------------------------------------------------------- 4. Staging
   staging:
     name: 4 · Staging deploy and smoke test
@@ -429,7 +468,7 @@ jobs:
     name: Pipeline summary
     if: always()
     needs: [secret-scan, code-scan, backend-tests, frontend-tests, monitoring-config, ai-evals,
-            build, staging, image-scan, web-scan, code-quality, go-live, health-check]
+            build, arm64, staging, image-scan, web-scan, code-quality, go-live, health-check]
     runs-on: ubuntu-24.04
     steps:
       - name: Write the step-by-step results
@@ -450,6 +489,7 @@ jobs:
             echo "| 1 | Monitoring config (Prometheus rules) | $(icon "$(r monitoring-config)") |"
             echo "| 2 | AI evals | $(icon "$(r ai-evals)") |"
             echo "| 3 | Build images | $(icon "$(r build)") |"
+            echo "| 3b | Arm64 build, smoke test and Ollama answer (Oracle demo) | $(icon "$(r arm64)") |"
             echo "| 4 | Staging deploy and smoke test | $(icon "$(r staging)") |"
             echo "| 5 | Image scan (Trivy) | $(icon "$(r image-scan)") |"
             echo "| 6 | Web scan (ZAP) | $(icon "$(r web-scan)") |"
